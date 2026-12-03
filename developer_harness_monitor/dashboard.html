@@ -15,6 +15,7 @@
     --human-turn-background: #ddf4ff;
     --error-background: #ffebe9;
     --idle-text: #8c959f;
+    --warning-text: #9a6700;
   }
   body {
     margin: 24px;
@@ -33,6 +34,7 @@
   td.session { white-space: nowrap; }
   td.report { font-size: 12px; color: var(--muted); }
   .cell-subtext { font-size: 12px; color: var(--muted); }
+  td.feedback-warning .cell-subtext { color: var(--warning-text); font-weight: 600; }
   tr.session-crashed td { background: var(--crashed-background); }
   tr.session-crashed td.session { font-weight: 600; }
   tr.session-waiting td { background: var(--waiting-background); }
@@ -86,8 +88,8 @@
   <table>
     <thead>
       <tr>
-        <th>하네스</th><th>사이클</th><th>시작</th><th>작업</th><th>단계</th><th>회차</th>
-        <th>상태</th><th>세션</th><th>피드백</th><th>에이전트</th><th>마지막 활동</th><th>지금 하는 일</th>
+        <th>하네스</th><th>사이클</th><th>시작</th><th>상태</th><th>세션</th><th>위치</th>
+        <th>에이전트</th><th>마지막 활동</th><th>지금 하는 일</th>
       </tr>
     </thead>
     <tbody id="cycle-rows"></tbody>
@@ -134,9 +136,12 @@
   const VIEW_HARNESSES = "harnesses";
   const VIEW_CYCLES = "cycles";
   const VIEW_CYCLE = "cycle";
-  const CYCLES_COLUMN_COUNT = 12;
-  const IN_PROGRESS_COLUMN_COUNT = 10;
-  const FINISHED_COLUMN_COUNT = 6;
+  const CYCLES_COLUMN_COUNT = 9;
+  const CYCLES_STATE_COLUMN = 3;
+  const IN_PROGRESS_COLUMN_COUNT = 9;
+  const FINISHED_COLUMN_COUNT = 5;
+  const FEEDBACK_LIMIT_PER_ROUND = 5;
+  const FIRST_ROUND = "1";
 
   const includeFinishedBox = document.getElementById("include-finished");
   const updatedAtText = document.getElementById("updated-at");
@@ -237,8 +242,32 @@
     return `마지막 보고 (${report.agent || EMPTY_CELL} · ${formatClock(report.time)}) ${report.report}`;
   }
 
-  function describeFeedback(feedback) {
-    return feedback ? `${feedback.developer}/${feedback.human}` : EMPTY_CELL;
+  // "실행 · 구현 · v2". 회차는 되돌려 다시 하는 2회차부터 버전 앞에 붙인다("설계 · 2회차 v1").
+  function describePosition(cycle) {
+    if (cycle.task === EMPTY_CELL) return EMPTY_CELL;
+    const parts = [cycle.task];
+    if (cycle.stage !== EMPTY_CELL) parts.push(cycle.stage);
+    const isFirstRound = cycle.round === EMPTY_CELL || cycle.round === FIRST_ROUND;
+    parts.push(isFirstRound ? cycle.version : `${cycle.round}회차 ${cycle.version}`);
+    return parts.join(" · ");
+  }
+
+  // "개발자 1/5 · 사람 0/5". 피드백 기록이 없으면 "-".
+  function describeFeedbackCounts(feedback) {
+    if (!feedback) return EMPTY_CELL;
+    return `개발자 ${feedback.developer}/${FEEDBACK_LIMIT_PER_ROUND} · 사람 ${feedback.human}/${FEEDBACK_LIMIT_PER_ROUND}`;
+  }
+
+  // 목록의 위치 칸. 피드백이 상한에 가까우면(상한 - 1 이상) 그쪽 횟수를 덧붙이고 경고 색으로 칠한다.
+  function describePositionWithWarning(cycle) {
+    const position = describePosition(cycle);
+    const feedback = cycle.feedback;
+    if (position === EMPTY_CELL || !feedback) return position;
+    const nearLimit = [["개발자", feedback.developer], ["사람", feedback.human]]
+      .filter(([, count]) => count >= FEEDBACK_LIMIT_PER_ROUND - 1)
+      .map(([who, count]) => `${who} ${count}/${FEEDBACK_LIMIT_PER_ROUND}`);
+    if (nearLimit.length === 0) return position;
+    return { text: position, subtext: `피드백 ${nearLimit.join(" · ")}`, className: "feedback-warning" };
   }
 
   function describeRunningAgents(cycle) {
@@ -345,12 +374,9 @@
       harness.label,
       { text: cycle.name, href: cycleLinkHref(harness, cycle) },
       formatMoment(cycle.started_at),
-      cycle.task,
-      cycle.stage,
-      `${cycle.round} ${cycle.version}`,
       describeCycleState(cycle),
       { text: cycle.session.state, subtext: describeSessionEvidence(cycle.session), className: "session" },
-      describeFeedback(cycle.feedback),
+      describePositionWithWarning(cycle),
       describeRunningAgents(cycle),
       { text: describeLastActivity(cycle), title: describeLastActivityDetail(cycle), className: "last-activity" },
       describeCurrentAction(cycle),
@@ -360,7 +386,7 @@
   function harnessOnlyCells(harness, stateText) {
     const cells = new Array(CYCLES_COLUMN_COUNT).fill(EMPTY_CELL);
     cells[0] = harness.label;
-    cells[6] = stateText;
+    cells[CYCLES_STATE_COLUMN] = stateText;
     return cells;
   }
 
@@ -409,9 +435,8 @@
     return [
       { text: cycle.name, href: cycleLinkHref(harness, cycle), subtext: describeCycleTarget(cycle) },
       describeCycleState(cycle),
-      `${cycle.task} ${cycle.stage} ${cycle.round} ${cycle.version}`,
+      describePositionWithWarning(cycle),
       { text: cycle.session.state, subtext: describeSessionEvidence(cycle.session), className: "session" },
-      describeFeedback(cycle.feedback),
       describeRunningAgents(cycle),
       { text: describeLastActivity(cycle), title: describeLastActivityDetail(cycle), className: "last-activity" },
       describeCurrentAction(cycle),
@@ -427,7 +452,6 @@
       formatDuration(cycle.duration_seconds),
       { text: cycle.name, href: cycleLinkHref(harness, cycle), subtext: describeCycleTarget(cycle) },
       cycle.state,
-      describeFeedback(cycle.feedback),
     ];
   }
 
@@ -440,7 +464,7 @@
       }
       return cycleRows;
     });
-    const headers = ["사이클", "상태", "위치", "세션", "피드백", "에이전트", "마지막 활동", "지금 하는 일", "시작", "걸린 시간"];
+    const headers = ["사이클", "상태", "위치", "세션", "에이전트", "마지막 활동", "지금 하는 일", "시작", "걸린 시간"];
     return [makeElement("h3", "진행 중"), makeTable(headers, rows)];
   }
 
@@ -455,7 +479,7 @@
       }
       rows.push(makeRow(finishedCells(harness, cycle), cycle.error ? "cycle-error" : ""));
     });
-    const headers = ["시작", "끝", "걸린 시간", "사이클", "결과", "피드백"];
+    const headers = ["시작", "끝", "걸린 시간", "사이클", "결과"];
     return [makeElement("h3", "끝난 사이클"), makeTable(headers, rows)];
   }
 
@@ -482,10 +506,6 @@
   }
 
   // ---------- 사이클 화면 (#/cycle?harness=<경로>&cycle=<이름>) ----------
-
-  function describePosition(cycle) {
-    return `작업 ${cycle.task} · 단계 ${cycle.stage} · 회차 ${cycle.round} · 버전 ${cycle.version}`;
-  }
 
   function describeSession(session) {
     const evidence = describeSessionEvidence(session);
@@ -526,6 +546,7 @@
       ["끝", formatMoment(detail.ended_at)],
       ["걸린 시간", formatDuration(detail.duration_seconds)],
       ["위치", describePosition(detail)],
+      ["피드백", describeFeedbackCounts(detail.feedback)],
       ["상태", detail.state],
       ["세션", describeSession(detail.session)],
       ["마지막 활동", `${describeLastActivity(detail)} ${describeLastActivityDetail(detail)}`.trim()],

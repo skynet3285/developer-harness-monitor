@@ -31,15 +31,17 @@ EXIT_USER_ERROR = 1
 DEFAULT_WATCH_INTERVAL_SECONDS = 2.0
 CLEAR_SCREEN = "\033[2J\033[H"
 FEEDBACK_LIMIT_PER_ROUND = 5
+FIRST_ROUND = "1"
+UNKNOWN_POSITION = snapshot.UNKNOWN_VALUE
 MAX_PORT = 65535
 
 COLUMN_GAP = "  "
 ELLIPSIS = "…"
 EMPTY_CELL = "-"
 IDLE_STATE = "쉬는 중"
-PS_HEADERS = ["하네스", "사이클", "시작", "작업", "단계", "회차", "상태", "세션", "피드백", "에이전트", "마지막 활동", "지금 하는 일"]
+PS_HEADERS = ["하네스", "사이클", "시작", "상태", "세션", "위치", "에이전트", "마지막 활동", "지금 하는 일"]
 LIST_HEADERS = ["하네스", "경로", "진행 중인 사이클"]
-TIMELINE_HEADERS = ["시작", "끝", "걸린 시간", "사이클", "상태", "위치", "세션", "피드백", "지금 하는 일"]
+TIMELINE_HEADERS = ["시작", "끝", "걸린 시간", "사이클", "상태", "위치", "세션", "지금 하는 일"]
 START_COLUMN_WIDTH = len("YYYY-MM-DD HH:MM")
 UNKNOWN_DATE_LINE = "시작 시각 없음"
 DETAIL_SEPARATOR = " · "
@@ -216,10 +218,50 @@ def describe_session(session: dict, now: datetime.datetime) -> str:
     return f"{state} (프로세스 {session['pid']}, {clock} 기록 기준)"
 
 
-def describe_feedback(feedback: Optional[dict]) -> str:
+def describe_position(cycle: dict) -> str:
+    """`실행 · 구현 · v2`. 회차는 되돌려 다시 하는 2회차부터 버전 앞에 붙인다(`설계 · 2회차 v1`)."""
+    task = cycle["task"]
+    if task == UNKNOWN_POSITION:
+        return EMPTY_CELL
+    parts = [task]
+    if cycle["stage"] != UNKNOWN_POSITION:
+        parts.append(cycle["stage"])
+    if cycle["round"] in (UNKNOWN_POSITION, FIRST_ROUND):
+        parts.append(cycle["version"])
+    else:
+        parts.append(f"{cycle['round']}회차 {cycle['version']}")
+    return DETAIL_SEPARATOR.join(parts)
+
+
+def describe_feedback_counts(feedback: Optional[dict]) -> str:
+    """`개발자 1/5 · 사람 0/5`. 피드백 기록이 없으면 `-`."""
     if feedback is None:
         return EMPTY_CELL
-    return f"{feedback['developer']}/{feedback['human']}"
+    return (
+        f"개발자 {feedback['developer']}/{FEEDBACK_LIMIT_PER_ROUND}"
+        f"{DETAIL_SEPARATOR}사람 {feedback['human']}/{FEEDBACK_LIMIT_PER_ROUND}"
+    )
+
+
+def describe_feedback_warning(feedback: Optional[dict]) -> str:
+    """상한에 가까운(상한 - 1 이상) 쪽의 피드백 횟수. 없으면 빈 문자열."""
+    if feedback is None:
+        return ""
+    near_limit = [
+        f"{who} {feedback[key]}/{FEEDBACK_LIMIT_PER_ROUND}"
+        for who, key in (("개발자", "developer"), ("사람", "human"))
+        if feedback[key] >= FEEDBACK_LIMIT_PER_ROUND - 1
+    ]
+    return DETAIL_SEPARATOR.join(near_limit)
+
+
+def describe_position_with_warning(cycle: dict) -> str:
+    """목록의 위치 칸. 피드백이 상한에 가까우면 `· 피드백 개발자 4/5`를 덧붙인다."""
+    position = describe_position(cycle)
+    warning = describe_feedback_warning(cycle["feedback"])
+    if position == EMPTY_CELL or not warning:
+        return position
+    return f"{position}{DETAIL_SEPARATOR}피드백 {warning}"
 
 
 def describe_running_agents(cycle: dict) -> str:
@@ -252,12 +294,9 @@ def make_cycle_row(label: str, cycle: dict, now: datetime.datetime) -> List[str]
         label,
         cycle["name"],
         format_moment(cycle["started_at"]),
-        cycle["task"],
-        cycle["stage"],
-        f"{cycle['round']} {cycle['version']}",
         describe_cycle_state(cycle),
         cycle["session"]["state"],
-        describe_feedback(cycle["feedback"]),
+        describe_position_with_warning(cycle),
         describe_running_agents(cycle),
         describe_last_activity_time(cycle, now),
         describe_current_action(cycle),
@@ -309,7 +348,7 @@ def make_timeline_row(cycle: dict) -> List[str]:
     if cycle["is_finished"]:
         position = session = current_action = EMPTY_CELL
     else:
-        position = f"{cycle['task']} {cycle['stage']} {cycle['round']} {cycle['version']}"
+        position = describe_position_with_warning(cycle)
         session = cycle["session"]["state"]
         current_action = describe_current_action(cycle)
     return [
@@ -320,7 +359,6 @@ def make_timeline_row(cycle: dict) -> List[str]:
         describe_cycle_state(cycle),
         position,
         session,
-        describe_feedback(cycle["feedback"]),
         current_action,
     ]
 
@@ -478,21 +516,6 @@ def run_history(args, config_dir: Path) -> int:
     return EXIT_SUCCESS
 
 
-def describe_position(cycle: dict) -> str:
-    feedback = cycle["feedback"]
-    if feedback is None:
-        feedback_text = EMPTY_CELL
-    else:
-        feedback_text = (
-            f"개발자 {feedback['developer']}/{FEEDBACK_LIMIT_PER_ROUND}, "
-            f"사람 {feedback['human']}/{FEEDBACK_LIMIT_PER_ROUND}"
-        )
-    return (
-        f"작업 {cycle['task']} · 단계 {cycle['stage']} · 회차 {cycle['round']} · 버전 {cycle['version']}"
-        f" · 피드백 {feedback_text}"
-    )
-
-
 def describe_running_agent(agent: dict, now: datetime.datetime) -> str:
     since = datetime.datetime.fromisoformat(agent["since"])
     elapsed_seconds = max(int((now - since).total_seconds()), 0)
@@ -537,6 +560,7 @@ def print_cycle_detail(detail: dict, daemon_port: Optional[int]) -> None:
     print(f"끝: {format_moment(detail['ended_at'])}")
     print(f"걸린 시간: {format_duration(detail['duration_seconds'])}")
     print(f"위치: {describe_position(detail)}")
+    print(f"피드백: {describe_feedback_counts(detail['feedback'])}")
     print(f"상태: {detail['state']}")
     print(f"세션: {describe_session(detail['session'], now)}")
     print(f"마지막 활동: {describe_last_activity(detail, now)}")
