@@ -1,7 +1,7 @@
 """하네스 폴더의 파일을 읽는다.
 
 하네스 파일의 경로와 형식에 기대는 코드는 모두 이 모듈에 있다. 하네스의 형식이 바뀌면 이 모듈만 고친다.
-형식은 하네스의 `init`(harness.local.md), `cycle`(record.md, brief.md 읽기),
+형식은 하네스의 `init`(harness.local.json), `cycle`(record.md, brief.md 읽기),
 `.claude/hooks/cycle-activity.py`(activity.log, session 쓰기)를 따른다. 세션 상태 판단(`find_session_state`)은
 하네스 `cycle`의 `session_state()`와 같은 규칙이다.
 
@@ -14,7 +14,8 @@ import re
 from pathlib import Path
 from typing import Callable, Dict, List, Optional, Tuple
 
-NAME_FILE = "harness.local.md"
+CONFIG_FILE = "harness.local.json"
+CONFIG_NAME_KEY = "name"
 CYCLES_FOLDER = "cycles"
 RECORD_FILE = "record.md"
 ACTIVITY_FILE = "activity.log"
@@ -71,8 +72,6 @@ WAITING_NOTIFICATIONS = {
 
 HISTORY_FIELDS = ("time", "task", "version", "action", "actor", "content")
 
-# "- 이름: 펭귄"
-NAME_LINE = re.compile(r"^- 이름: (.+)$", re.M)
 OPTIONS_SECTION = re.compile(r"^## 옵션\n(.*?)(?=^## |\Z)", re.M | re.S)
 # "- 대상 저장소: workspace/developer-harness-monitor"
 OPTION_LINE = re.compile(r"- ([^:]+):\s*(.*)")
@@ -98,18 +97,26 @@ def cycle_folder(harness_path, cycle_name: str) -> Path:
 
 
 def is_harness_folder(path) -> bool:
-    """`harness.local.md`나 `cycles/` 폴더가 있으면 하네스 폴더로 본다."""
+    """`harness.local.json`이나 `cycles/` 폴더가 있으면 하네스 폴더로 본다."""
     folder = Path(path)
-    return (folder / NAME_FILE).is_file() or (folder / CYCLES_FOLDER).is_dir()
+    return (folder / CONFIG_FILE).is_file() or (folder / CYCLES_FOLDER).is_dir()
 
 
 def read_harness_name(harness_path) -> Optional[str]:
-    """`./init`이 harness.local.md에 적은 이름. 파일이나 이름 줄이 없으면 None."""
-    name_file = Path(harness_path) / NAME_FILE
-    if not name_file.is_file():
+    """`./init`이 harness.local.json에 적은 `name`. 파일이 없거나, JSON 객체가 아니거나, 이름이 비었으면 None."""
+    config_file = Path(harness_path) / CONFIG_FILE
+    if not config_file.is_file():
         return None
-    match = NAME_LINE.search(read_text(name_file))
-    return match.group(1).strip() if match else None
+    try:
+        config = json.loads(read_text(config_file))
+    except json.JSONDecodeError:
+        return None
+    if not isinstance(config, dict):
+        return None
+    name = config.get(CONFIG_NAME_KEY)
+    if not isinstance(name, str) or not name.strip():
+        return None
+    return name.strip()
 
 
 def list_cycle_names(harness_path) -> List[str]:

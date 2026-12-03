@@ -50,20 +50,12 @@ DEFAULT_HISTORY = [("12-03 01:42", "-", "-", "시작", "사람", "./cycle start"
 
 
 def make_harness(root, name: Optional[str] = None, folder_name: str = "harness") -> Path:
-    """가짜 하네스 폴더. `name`이 있으면 `./init`과 같은 형식의 harness.local.md를 쓴다. `cycles/`는 항상 만든다."""
+    """가짜 하네스 폴더. `name`이 있으면 `./init`과 같은 형식의 harness.local.json을 쓴다. `cycles/`는 항상 만든다."""
     harness = Path(root) / folder_name
     (harness / "cycles").mkdir(parents=True)
     if name is not None:
-        (harness / "harness.local.md").write_text(
-            "# 이 하네스의 이름과 설정\n\n"
-            "`./init`이 만든 파일입니다. 바꾸려면 `./init`을 다시 실행합니다(`README.md`의 \"준비\").\n\n"
-            f"- 이름: {name}\n"
-            f"- 하네스: 개발자 {name} 하네스\n"
-            f"- 개발자: 개발자 {name}\n\n"
-            "## 설정\n\n"
-            "여기 없는 항목은 `./cycle`에 정해진 기본값을 씁니다.\n\n"
-            "(사람이 정한 설정 없음)\n",
-            encoding="utf-8",
+        (harness / "harness.local.json").write_text(
+            json.dumps({"name": name}, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
         )
     return harness
 

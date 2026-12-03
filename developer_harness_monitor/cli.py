@@ -424,7 +424,7 @@ def run_add(args, config_dir: Path) -> int:
     if not os.path.isdir(harness_path):
         raise UserInputError(f"폴더가 없습니다: {harness_path}")
     if not harness_files.is_harness_folder(harness_path):
-        raise UserInputError(f"하네스 폴더가 아닙니다(harness.local.md도 cycles/도 없음): {harness_path}")
+        raise UserInputError(f"하네스 폴더가 아닙니다(harness.local.json도 cycles/도 없음): {harness_path}")
     settings = config.load_config(config_dir)
     title = snapshot.make_title(harness_files.read_harness_name(harness_path), harness_path)
     if harness_path in settings["harnesses"]:

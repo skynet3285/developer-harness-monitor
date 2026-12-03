@@ -23,18 +23,23 @@ class ReadHarnessNameTest(HarnessFilesTestCase):
         harness = support.make_harness(self.root, name="펭귄")
         self.assertEqual(harness_files.read_harness_name(harness), "펭귄")
 
-    def test_strips_trailing_spaces(self):
+    def test_strips_surrounding_spaces(self):
         harness = support.make_harness(self.root)
-        (harness / "harness.local.md").write_text("# 설정\n\n- 이름: 펭귄  \n", encoding="utf-8")
+        (harness / "harness.local.json").write_text('{"name": " 펭귄  "}', encoding="utf-8")
         self.assertEqual(harness_files.read_harness_name(harness), "펭귄")
 
     def test_missing_file_is_none(self):
         harness = support.make_harness(self.root)
         self.assertIsNone(harness_files.read_harness_name(harness))
 
-    def test_missing_name_line_is_none(self):
+    def test_missing_name_key_is_none(self):
         harness = support.make_harness(self.root)
-        (harness / "harness.local.md").write_text("# 이 하네스의 이름과 설정\n\n- 하네스: 무엇\n", encoding="utf-8")
+        (harness / "harness.local.json").write_text('{"design_review": "auto"}', encoding="utf-8")
+        self.assertIsNone(harness_files.read_harness_name(harness))
+
+    def test_broken_json_is_none(self):
+        harness = support.make_harness(self.root)
+        (harness / "harness.local.json").write_text('{"name": "펭귄"', encoding="utf-8")
         self.assertIsNone(harness_files.read_harness_name(harness))
 
 
@@ -42,7 +47,7 @@ class IsHarnessFolderTest(HarnessFilesTestCase):
     def test_name_file_only(self):
         folder = self.root / "only-name"
         folder.mkdir()
-        (folder / "harness.local.md").write_text("- 이름: 펭귄\n", encoding="utf-8")
+        (folder / "harness.local.json").write_text('{"name": "펭귄"}', encoding="utf-8")
         self.assertTrue(harness_files.is_harness_folder(folder))
 
     def test_cycles_folder_only(self):

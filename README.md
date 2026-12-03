@@ -75,9 +75,9 @@ developer-harness-monitor list                         # 등록한 하네스: �
 developer-harness-monitor remove 펭귄                  # 등록 빼기
 ```
 
-- `add`는 경로를 절대 경로로 바꿔 저장합니다. 폴더에 `harness.local.md`나 `cycles/`가 있어야 하네스로 받습니다. 이미 등록한 경로면 그렇다고 알리고 끝냅니다.
+- `add`는 경로를 절대 경로로 바꿔 저장합니다. 폴더에 `harness.local.json`이나 `cycles/`가 있어야 하네스로 받습니다. 이미 등록한 경로면 그렇다고 알리고 끝냅니다.
 - 하네스는 경로, 하네스 이름(`펭귄`), 표시 이름(`개발자 펭귄`), 구분 이름(`label`) 중 하나로 지정합니다. 이름이 같은 하네스가 둘 이상이면 구분 이름이나 경로로 지정합니다.
-- 하네스 이름은 하네스의 `harness.local.md`에 있는 `- 이름: <이름>` 줄에서 읽습니다. 표시 이름(`title`)은 `개발자 <이름>`이고, 이름이 없는 하네스는 `(이름 없음) <폴더 이름>`입니다.
+- 하네스 이름은 하네스의 `harness.local.json`의 `name` 값입니다. 표시 이름(`title`)은 `개발자 <이름>`이고, 이름이 없는 하네스는 `(이름 없음) <폴더 이름>`입니다.
 - 구분 이름(`label`)은 모든 화면과 API가 하네스를 가리키는 이름입니다. 등록한 하네스 사이에서 `title`이 하나뿐이면 `title`, 겹치면 `title (경로의 마지막 폴더 이름)`, 그것도 겹치면 `title (전체 경로)`입니다. 예: `개발자 펭귄 (penguin-a)`. `label`에 `/`가 들어 있어도 지정할 수 있습니다.
 - `list`는 하네스를 `label`로 보여 주고, 폴더가 없어진 하네스는 `오류: 폴더가 없습니다`로 나옵니다.
 
@@ -450,7 +450,7 @@ developer-harness-monitor config --log-max-bytes 2097152 --log-backup-count 5   
 
 | 파일 | 읽는 것 |
 |---|---|
-| `harness.local.md` | `- 이름: <이름>` 줄 |
+| `harness.local.json` | `name` 값. JSON이 깨졌거나 `name`이 없으면 이름 없음 |
 | `cycles/<사이클>/record.md` | 옵션, 현재 위치, 이력. `record.md`가 있는 폴더가 사이클이다 |
 | `cycles/<사이클>/activity.log` | 한 줄에 JSON 하나인 활동 기록. `time`, `event`, `agent`, `agent_id`, `tool`, `target`, `description`, `report`, `detail`, `session_id`, `pid`를 읽는다. 디코딩되지 않는 줄(UTF-8이 아닌 바이트가 든 줄), JSON으로 읽히지 않는 줄(훅이 쓰는 중인 마지막 줄 등), `time`이나 `event`가 없는 줄은 건너뛴다 |
 | `cycles/<사이클>/session` | `--here`로 연결된 세션 ID |
