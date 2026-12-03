@@ -5,9 +5,9 @@ import unittest
 from datetime import timedelta
 
 import support
-from harness_monitor.cli import display_width, format_clock
+from harness_monitor.cli import describe_action, describe_current_action, display_width, format_clock
 
-PS_HEADERS = ["하네스", "사이클", "작업", "단계", "회차", "상태", "세션", "피드백", "에이전트", "마지막 활동"]
+PS_HEADERS = ["하네스", "사이클", "작업", "단계", "회차", "상태", "세션", "피드백", "에이전트", "마지막 활동", "지금 하는 일"]
 STATUS_KEYS = {"generated_at", "source", "include_finished", "harnesses"}
 HARNESS_KEYS = {"path", "name", "title", "error", "cycles"}
 CYCLE_KEYS = {
@@ -20,6 +20,8 @@ CYCLE_KEYS = {
     "feedback",
     "is_finished",
     "running_agents",
+    "current_action",
+    "last_report",
     "last_activity",
     "idle_seconds",
     "session",
@@ -30,8 +32,8 @@ CYCLE_DETAIL_KEYS = CYCLE_KEYS | {"harness", "requirement", "history", "recent_a
 LOCAL_SOURCE_LINE = "데몬이 꺼져 있어 하네스 파일을 직접 읽음"
 CLEAR_SCREEN = "\033[2J\033[H"
 LONG_TARGET = "echo " + "아주 긴 명령 " * 20
-# 자르기 시험의 터미널 폭. 마지막 활동 앞 칸들(83칸)은 들어가고 LONG_TARGET은 잘린다.
-TERMINAL_COLUMNS = 100
+# 자르기 시험의 터미널 폭. 지금 하는 일 앞 칸들은 들어가고 LONG_TARGET은 잘린다.
+TERMINAL_COLUMNS = 120
 LOG_DEFAULTS = {"log_max_bytes": 1048576, "log_backup_count": 3}
 
 
@@ -265,7 +267,7 @@ class PsSessionTest(CliTestCase):
                 session_cell = text_from_display_column(self.find_line(lines, cycle_name), session_column)
                 self.assertTrue(session_cell.startswith(expected_state + " "), session_cell)
 
-    def test_session_event_labels_in_last_activity(self):
+    def test_session_event_labels_are_in_show_not_in_ps_row(self):
         recent = self.now - timedelta(minutes=1)
         earlier = recent - timedelta(minutes=1)
         support.make_cycle(
@@ -282,8 +284,62 @@ class PsSessionTest(CliTestCase):
         )
         self.add(self.harness)
         lines = self.ps_lines()
-        self.assertIn("개발자 턴 시작", self.find_line(lines, "turning"))
-        self.assertIn("개발자 알림 permission_prompt", self.find_line(lines, "asking"))
+        self.assertIn("개발자 턴 시작", self.run_cli("show", "펭귄", "turning").stdout)
+        self.assertIn("개발자 알림 permission_prompt", self.run_cli("show", "펭귄", "asking").stdout)
+        self.assertIn("1분 전", self.find_line(lines, "turning"))
+        self.assertNotIn("턴 시작", self.find_line(lines, "turning"))
+        self.assertNotIn("permission_prompt", self.find_line(lines, "asking"))
+
+
+class DescribeActionTest(unittest.TestCase):
+    def test_description_and_target(self):
+        action = {"description": "테스트 실행", "target": "python3 -m unittest"}
+        self.assertEqual(describe_action(action), "테스트 실행 · python3 -m unittest")
+
+    def test_description_inside_target_shows_target_only(self):
+        action = {"description": "설계 쓰기", "target": "design-agent: 설계 쓰기"}
+        self.assertEqual(describe_action(action), "design-agent: 설계 쓰기")
+
+    def test_without_description_shows_target(self):
+        self.assertEqual(describe_action({"description": None, "target": "ls"}), "ls")
+
+    def test_without_target_shows_description(self):
+        self.assertEqual(describe_action({"description": "목록 보기", "target": None}), "목록 보기")
+
+    def test_current_action_cell(self):
+        described = {"current_action": {"description": "테스트 실행", "target": "python3 -m unittest"}}
+        self.assertEqual(describe_current_action(described), "테스트 실행")
+        inside = {"current_action": {"description": "설계 쓰기", "target": "design-agent: 설계 쓰기"}}
+        self.assertEqual(describe_current_action(inside), "design-agent: 설계 쓰기")
+        old = {"current_action": {"description": None, "target": "ls"}}
+        self.assertEqual(describe_current_action(old), "ls")
+        self.assertEqual(describe_current_action({"current_action": {"description": None, "target": None}}), "-")
+        self.assertEqual(describe_current_action({"current_action": None}), "-")
+
+
+class PsCurrentActionTest(CliTestCase):
+    def test_current_action_and_last_activity_columns(self):
+        recent = self.now - timedelta(minutes=2)
+        support.make_cycle(
+            self.harness,
+            "described",
+            activity=[
+                support.activity_entry(recent, "tool", tool="Bash", target="python3 -m unittest", description="테스트 실행")
+            ],
+            record_modified_at=recent - timedelta(minutes=5),
+        )
+        support.make_cycle(
+            self.harness, "old", activity=[support.activity_entry(recent, "tool", tool="Read", target="a.py")]
+        )
+        support.make_cycle(self.harness, "idle", activity=[support.activity_entry(recent, "turn_end")])
+        self.add(self.harness)
+        lines = self.ps_lines()
+        described_line = self.find_line(lines, "described")
+        self.assertTrue(described_line.endswith("테스트 실행"), described_line)
+        self.assertNotIn("python3 -m unittest", described_line)
+        self.assertIn("2분 전", described_line)
+        self.assertTrue(self.find_line(lines, "old").endswith("a.py"))
+        self.assertTrue(self.find_line(lines, "idle").endswith("-"))
 
 
 class PsTruncationTest(CliTestCase):
@@ -357,6 +413,37 @@ class ShowTest(CliTestCase):
         self.assertIn("execution-agent (x1)", output)
         self.assertIn("Bash python3 -m unittest", output)
         self.assertIn("design/approved.md", output)
+
+    def test_show_cycle_recent_actions_and_last_report(self):
+        recent = self.now - timedelta(minutes=2)
+        support.make_cycle(
+            self.harness,
+            "reported",
+            activity=[
+                support.activity_entry(
+                    recent, "tool", agent="design-agent", agent_id="a1", tool="Bash", target="ls", description="목록 보기"
+                ),
+                support.activity_entry(recent, "tool", tool="Read", target="a.py"),
+                support.activity_entry(recent, "turn_end", agent="design-agent", report="설계를 끝냈다."),
+            ],
+        )
+        support.make_cycle(
+            self.harness, "silent", activity=[support.activity_entry(recent, "tool", tool="Read", target="a.py")]
+        )
+        clock = format_clock(recent.isoformat(timespec="seconds"), datetime.datetime.now())
+
+        reported = self.run_cli("show", "펭귄", "reported")
+        self.assert_succeeded(reported)
+        lines = reported.stdout.splitlines()
+        self.assertIn(f"{clock} design-agent Bash 목록 보기 · ls", lines[lines.index("최근 행동") + 1])
+        self.assertIn(f"{clock} 개발자 Read a.py", reported.stdout)
+        report_index = lines.index(f"마지막 보고 (design-agent · {clock})")
+        self.assertEqual(lines[report_index + 1], "  설계를 끝냈다.")
+
+        silent = self.run_cli("show", "펭귄", "silent")
+        self.assert_succeeded(silent)
+        silent_lines = silent.stdout.splitlines()
+        self.assertEqual(silent_lines[silent_lines.index("마지막 보고") + 1], "  없음")
 
     def test_show_session_line(self):
         claude_pid = self.spawn_sleeper("claude")
@@ -462,6 +549,7 @@ class ConfigCommandTest(CliTestCase):
         completed = self.run_cli("config")
         self.assert_succeeded(completed)
         self.assertIn("포트: 8765", completed.stdout)
+        self.assertIn("웹 포트: 8766", completed.stdout)
         self.assertIn("로그 크기 한도: 1048576 바이트", completed.stdout)
         self.assertIn("로그 보관 개수: 3개", completed.stdout)
         self.assertNotIn("멈춤", completed.stdout)
@@ -499,13 +587,26 @@ class ConfigCommandTest(CliTestCase):
         self.assert_succeeded(completed)
         self.assertNotIn("멈춤", completed.stdout)
         self.assert_succeeded(self.run_cli("config", "--port", "9000"))
-        self.assertEqual(self.read_config(), {**LOG_DEFAULTS, "port": 9000, "harnesses": [str(self.harness)]})
+        self.assertEqual(self.read_config(), {**LOG_DEFAULTS, "port": 9000, "web_port": 8766, "harnesses": [str(self.harness)]})
 
     def test_set_port_says_restart_needed(self):
         completed = self.run_cli("config", "--port", "9000")
         self.assert_succeeded(completed)
         self.assertEqual(self.read_config()["port"], 9000)
         self.assertIn("데몬을 다시 띄워야 반영됩니다", completed.stdout)
+
+    def test_set_web_port_says_restart_needed(self):
+        completed = self.run_cli("config", "--web-port", "9100")
+        self.assert_succeeded(completed)
+        self.assertEqual(self.read_config()["web_port"], 9100)
+        self.assertEqual(self.read_config()["port"], 8765)
+        self.assertIn("웹 포트: 9100", completed.stdout)
+        self.assertIn("harness-monitor web stop 뒤 harness-monitor web start", completed.stdout)
+
+    def test_invalid_web_port(self):
+        completed = self.run_cli("config", "--web-port", "70000")
+        self.assertEqual(completed.returncode, 1)
+        self.assertIn("0부터 65535 사이", completed.stderr)
 
     def test_invalid_port(self):
         completed = self.run_cli("config", "--port", "70000")

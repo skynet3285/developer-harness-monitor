@@ -17,6 +17,8 @@ DETAIL_RECENT_ACTION_COUNT = 10
 RECORD_EVENT = "record"
 RECORD_EVENT_TARGET = "record.md 수정"
 UNNAMED_TITLE_PREFIX = "(이름 없음)"
+ACTION_KEYS = ("time", "agent", "agent_id", "event", "tool", "target", "description")
+REPORT_KEYS = ("time", "agent", "event", "report")
 
 
 class NotFoundError(Exception):
@@ -96,6 +98,22 @@ def build_session(entries: List[dict], is_claude_running: Callable[[int], bool])
     }
 
 
+def make_action(entry: dict) -> dict:
+    """`tool`, `blocked` 항목을 API 값(`ACTION_KEYS`)으로 바꾼다. 항목에 없는 필드는 None이다."""
+    action = {key: entry.get(key) for key in ACTION_KEYS}
+    if not isinstance(action["description"], str) or not action["description"].strip():
+        action["description"] = None
+    return action
+
+
+def make_last_report(entries: List[dict]) -> Optional[dict]:
+    """`report`가 있는 마지막 항목의 값(`REPORT_KEYS`). 없으면 None."""
+    report_entry = harness_files.find_last_report(entries)
+    if report_entry is None:
+        return None
+    return {key: report_entry.get(key) for key in REPORT_KEYS}
+
+
 def build_cycle(
     cycle_path,
     now: datetime.datetime,
@@ -114,7 +132,10 @@ def build_cycle(
     last_activity = find_last_activity(entries, harness_files.read_record_modified_at(cycle_path))
     idle_seconds = measure_idle_seconds(last_activity, now)
     running_agents = []
+    current_action = None
     if not is_finished:
+        last_tool_call = harness_files.find_last_tool_call(entries)
+        current_action = make_action(last_tool_call) if last_tool_call else None
         running_agents = [
             {"agent": entry.get("agent"), "agent_id": entry.get("agent_id"), "since": entry["time"]}
             for entry in harness_files.find_running_agents(entries)
@@ -129,6 +150,8 @@ def build_cycle(
         "feedback": harness_files.parse_feedback_counts(position.get(harness_files.POSITION_FEEDBACK)),
         "is_finished": is_finished,
         "running_agents": running_agents,
+        "current_action": current_action,
+        "last_report": make_last_report(entries),
         "last_activity": last_activity,
         "idle_seconds": idle_seconds,
         "session": build_session(entries, is_claude_running),
@@ -222,7 +245,9 @@ def build_cycle_detail(
     }
     detail["requirement"] = harness_files.read_requirement_line(cycle_path)
     detail["history"] = harness_files.read_record(cycle_path)["history"][-DETAIL_HISTORY_COUNT:]
-    detail["recent_actions"] = harness_files.find_recent_tool_events(entries, DETAIL_RECENT_ACTION_COUNT)
+    detail["recent_actions"] = [
+        make_action(entry) for entry in harness_files.find_recent_tool_events(entries, DETAIL_RECENT_ACTION_COUNT)
+    ]
     return detail
 
 

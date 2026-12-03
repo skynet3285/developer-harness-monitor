@@ -13,10 +13,9 @@ from pathlib import Path
 from urllib.parse import quote
 
 import support
-from harness_monitor import daemon
-from harness_monitor.daemon import is_monitor_daemon_command, is_process_alive
+from harness_monitor import daemon, service
+from harness_monitor.service import is_monitor_service_command, is_process_alive
 
-DASHBOARD_PATH = support.REPOSITORY_ROOT / "harness_monitor" / "dashboard.html"
 TIME_DEPENDENT_CYCLE_KEYS = ("idle_seconds",)
 
 
@@ -32,8 +31,8 @@ def find_monitor_daemon_pids(config_dir) -> list:
     for entry in Path("/proc").iterdir():
         if not entry.name.isdigit():
             continue
-        process_command = daemon.read_process_command(int(entry.name))
-        if process_command and is_monitor_daemon_command(process_command, config_dir):
+        process_command = service.read_process_command(int(entry.name))
+        if process_command and is_monitor_service_command(service.DAEMON, process_command, config_dir):
             if is_process_alive(int(entry.name)):
                 pids.append(int(entry.name))
     return pids
@@ -116,11 +115,11 @@ class ApiTest(DaemonTestCase):
         super().setUp()
         self.port = self.start_daemon()
 
-    def test_dashboard(self):
+    def test_root_is_not_served(self):
         status, content_type, body = self.http_get(self.port, "/")
-        self.assertEqual(status, 200)
-        self.assertTrue(content_type.startswith("text/html"))
-        self.assertIn(b"<table", body)
+        self.assertEqual(status, 404)
+        self.assertTrue(content_type.startswith("application/json"))
+        self.assertNotIn(b"<table", body)
 
     def test_status(self):
         status, value = self.http_get_json(self.port, "/api/status")
@@ -220,23 +219,6 @@ class CliUsesApiTest(DaemonTestCase):
         )
 
 
-class DashboardFileTest(unittest.TestCase):
-    def setUp(self):
-        self.dashboard = DASHBOARD_PATH.read_text(encoding="utf-8")
-
-    def test_values_are_inserted_as_text(self):
-        self.assertIn("textContent", self.dashboard)
-        self.assertNotIn("innerHTML", self.dashboard)
-        self.assertIn("REFRESH_SECONDS = 3", self.dashboard)
-
-    def test_session_column_and_highlights(self):
-        self.assertIn("<th>세션</th>", self.dashboard)
-        for row_class in ("session-crashed", "session-waiting", "session-human-turn"):
-            self.assertIn(f"tr.{row_class} td", self.dashboard)
-        self.assertNotIn("멈춘 듯", self.dashboard)
-        self.assertNotIn("stalled", self.dashboard)
-
-
 @unittest.skipUnless(sys.platform.startswith("linux"), "응답하지 않는 데몬은 /proc가 있는 Linux에서만 알아본다")
 class UnresponsiveDaemonTest(DaemonTestCase):
     def test_start_refuses_status_reports_and_stop_kills(self):
@@ -290,7 +272,7 @@ class DaemonLogTest(DaemonTestCase):
 
         before = self.read_daemon_log()
         for _ in range(3):
-            for path in ("/", "/api/health", "/api/status"):
+            for path in ("/api/health", "/api/status"):
                 self.assertEqual(self.http_get(port, path)[0], 200)
         self.assertEqual(self.read_daemon_log(), before)
 
@@ -364,14 +346,14 @@ class HandleErrorTest(unittest.TestCase):
     def test_handle_error_logs_traceback(self):
         config_dir = Path(tempfile.mkdtemp())
         self.addCleanup(shutil.rmtree, config_dir, ignore_errors=True)
-        server = daemon.MonitorServer(0, config_dir)
+        server = service.MonitorServer(0, config_dir, daemon.DaemonRequestHandler)
         self.addCleanup(server.server_close)
-        handler = daemon.ByteSizeRotatingFileHandler(
+        handler = service.ByteSizeRotatingFileHandler(
             config_dir / "daemon.log", maxBytes=1024 * 1024, backupCount=1, encoding="utf-8"
         )
-        daemon.LOGGER.addHandler(handler)
+        service.LOGGER.addHandler(handler)
         self.addCleanup(handler.close)
-        self.addCleanup(daemon.LOGGER.removeHandler, handler)
+        self.addCleanup(service.LOGGER.removeHandler, handler)
 
         try:
             raise ValueError("터진 이유")
@@ -393,7 +375,7 @@ class ByteSizeRotatingFileHandlerTest(unittest.TestCase):
         self.addCleanup(shutil.rmtree, config_dir, ignore_errors=True)
         logger = logging.getLogger("harness_monitor.test.byte_size")
         logger.propagate = False
-        handler = daemon.ByteSizeRotatingFileHandler(
+        handler = service.ByteSizeRotatingFileHandler(
             config_dir / "daemon.log", maxBytes=self.MAX_BYTES, backupCount=self.BACKUP_COUNT, encoding="utf-8"
         )
         logger.addHandler(handler)
@@ -408,29 +390,6 @@ class ByteSizeRotatingFileHandlerTest(unittest.TestCase):
         for path in log_files:
             with self.subTest(path=path.name):
                 self.assertLessEqual(path.stat().st_size, self.MAX_BYTES)
-
-
-class IsMonitorDaemonCommandTest(unittest.TestCase):
-    CONFIG_DIR = "/tmp/monitor-config"
-
-    def test_daemon_run_started_by_start(self):
-        command = ["python3", "/x/harness-monitor", "--config-dir", self.CONFIG_DIR, "daemon", "run", "--port", "0"]
-        self.assertTrue(is_monitor_daemon_command(command, self.CONFIG_DIR))
-
-    def test_module_run_without_config_dir(self):
-        command = ["python3", "-m", "harness_monitor", "daemon", "run"]
-        self.assertTrue(is_monitor_daemon_command(command, self.CONFIG_DIR))
-
-    def test_other_daemon_command(self):
-        command = ["python3", "/x/harness-monitor", "--config-dir", self.CONFIG_DIR, "daemon", "status"]
-        self.assertFalse(is_monitor_daemon_command(command, self.CONFIG_DIR))
-
-    def test_other_program(self):
-        self.assertFalse(is_monitor_daemon_command(["python3", "/x/server.py", "daemon", "run"], self.CONFIG_DIR))
-
-    def test_other_config_dir(self):
-        command = ["python3", "/x/harness-monitor", "--config-dir", "/tmp/other", "daemon", "run"]
-        self.assertFalse(is_monitor_daemon_command(command, self.CONFIG_DIR))
 
 
 if __name__ == "__main__":

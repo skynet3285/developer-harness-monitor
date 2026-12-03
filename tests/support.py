@@ -18,7 +18,7 @@ import urllib.request
 from pathlib import Path
 from typing import Dict, List, Optional, Tuple
 
-from harness_monitor.daemon import is_process_alive
+from harness_monitor.service import is_process_alive
 
 REPOSITORY_ROOT = Path(__file__).resolve().parent.parent
 EXECUTABLE = REPOSITORY_ROOT / "harness-monitor"
@@ -78,10 +78,13 @@ def activity_entry(
     detail: Optional[str] = None,
     pid=None,
     session_id: str = "session-1",
+    description=None,
+    report=None,
 ) -> dict:
     """cycle-activity.py 훅이 activity.log에 쓰는 것과 같은 항목.
 
     - `tool`, `blocked`가 아닌 이벤트는 `detail` 키를 늘 가진다(값이 없으면 null).
+    - `description`, `report`가 None이면 키를 넣지 않는다(훅은 값이 없으면 키를 뺀다). 잘못된 값은 그대로 넣는다.
     - `pid`가 None이면 `pid` 키를 넣지 않는다. 프로세스 ID가 없는 옛 형식의 기록이다.
       잘못된 값(문자열, 0 등)은 그대로 넣는다.
     """
@@ -95,6 +98,10 @@ def activity_entry(
         entry["target"] = target
     if event not in EVENTS_WITHOUT_DETAIL:
         entry["detail"] = detail
+    if description is not None:
+        entry["description"] = description
+    if report is not None:
+        entry["report"] = report
     return entry
 
 
@@ -189,6 +196,7 @@ class MonitorTestCase(unittest.TestCase):
         self.environment["HOME"] = str(self.home)
         self.environment["HARNESS_MONITOR_HOME"] = str(self.config_dir)
         self.daemon_pids: List[int] = []
+        self.web_pids: List[int] = []
         self.spawned_processes: List[subprocess.Popen] = []
 
     def run_cli(self, *args: str, columns: Optional[int] = None, cwd=None) -> subprocess.CompletedProcess:
@@ -270,6 +278,12 @@ class MonitorTestCase(unittest.TestCase):
             return None
         return json.loads(daemon_file.read_text(encoding="utf-8"))
 
+    def read_web_info(self) -> Optional[dict]:
+        web_file = self.config_dir / "web.json"
+        if not web_file.exists():
+            return None
+        return json.loads(web_file.read_text(encoding="utf-8"))
+
     def write_log_settings(self, max_bytes, backup_count) -> None:
         """config.json의 로그 설정을 검사 없이 그대로 쓴다. 나머지 키는 지킨다."""
         config_file = self.config_dir / "config.json"
@@ -301,6 +315,27 @@ class MonitorTestCase(unittest.TestCase):
         except subprocess.TimeoutExpired:
             pass
         for pid in self.daemon_pids:
+            if is_process_alive(pid):
+                kill_process_group(pid)
+
+    def start_web(self) -> int:
+        """`web start --port 0`으로 웹 대시보드를 띄우고 포트를 돌려준다. 정리는 시작보다 먼저 등록한다."""
+        self.addCleanup(self.stop_webs)
+        completed = self.run_cli("web", "start", "--port", "0")
+        info = self.read_web_info()
+        if info is not None:
+            self.web_pids.append(info["pid"])
+        self.assert_succeeded(completed)
+        self.assertIsNotNone(info)
+        return info["port"]
+
+    def stop_webs(self) -> None:
+        """`web stop`을 실행하고, 그래도 남은 웹은 프로세스 그룹째 SIGKILL로 끝낸다."""
+        try:
+            self.run_cli("web", "stop")
+        except subprocess.TimeoutExpired:
+            pass
+        for pid in self.web_pids:
             if is_process_alive(pid):
                 kill_process_group(pid)
 

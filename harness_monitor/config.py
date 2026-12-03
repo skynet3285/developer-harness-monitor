@@ -1,4 +1,4 @@
-"""설정 폴더: 위치 정하기, config.json과 daemon.json 읽기와 쓰기.
+"""설정 폴더: 위치 정하기, config.json과 서비스(데몬, 웹) 정보 파일 읽기와 쓰기.
 
 설정 폴더 위치는 `--config-dir` 옵션 > 환경 변수 `HARNESS_MONITOR_HOME` > `~/.harness-monitor` 순서로 정한다.
 읽기만 하는 명령은 폴더를 만들지 않는다. 폴더가 없으면 빈 설정으로 본다.
@@ -11,13 +11,12 @@ from pathlib import Path
 from typing import Mapping, Optional, Tuple
 
 DEFAULT_PORT = 8765
+DEFAULT_WEB_PORT = 8766
 DEFAULT_LOG_MAX_BYTES = 1024 * 1024
 DEFAULT_LOG_BACKUP_COUNT = 3
 CONFIG_DIR_ENVIRONMENT_VARIABLE = "HARNESS_MONITOR_HOME"
 DEFAULT_CONFIG_FOLDER_NAME = ".harness-monitor"
 CONFIG_FILE = "config.json"
-DAEMON_INFO_FILE = "daemon.json"
-DAEMON_LOG_FILE = "daemon.log"
 
 
 class ConfigError(Exception):
@@ -27,6 +26,7 @@ class ConfigError(Exception):
 def default_config() -> dict:
     return {
         "port": DEFAULT_PORT,
+        "web_port": DEFAULT_WEB_PORT,
         "harnesses": [],
         "log_max_bytes": DEFAULT_LOG_MAX_BYTES,
         "log_backup_count": DEFAULT_LOG_BACKUP_COUNT,
@@ -102,36 +102,36 @@ def save_config(config_dir: Path, config: dict) -> None:
     write_json_atomically(Path(config_dir) / CONFIG_FILE, config)
 
 
-def daemon_info_path(config_dir: Path) -> Path:
-    return Path(config_dir) / DAEMON_INFO_FILE
+def service_info_path(config_dir: Path, info_file: str) -> Path:
+    return Path(config_dir) / info_file
 
 
-def daemon_log_path(config_dir: Path) -> Path:
-    return Path(config_dir) / DAEMON_LOG_FILE
+def service_log_path(config_dir: Path, log_file: str) -> Path:
+    return Path(config_dir) / log_file
 
 
-def read_daemon_info(config_dir: Path) -> Optional[dict]:
-    """daemon.json의 값. 파일이 없으면 None.
+def read_service_info(config_dir: Path, info_file: str) -> Optional[dict]:
+    """`info_file`(daemon.json, web.json)의 값. 파일이 없으면 None.
 
     예외: JSON으로 읽히지 않거나 `pid`, `port`가 정수가 아니면 ValueError.
     """
-    info_file = daemon_info_path(config_dir)
+    info_path = service_info_path(config_dir, info_file)
     try:
-        text = info_file.read_text(encoding="utf-8")
+        text = info_path.read_text(encoding="utf-8")
     except FileNotFoundError:
         return None
     info = json.loads(text)
     if not isinstance(info, dict) or not isinstance(info.get("pid"), int) or not isinstance(info.get("port"), int):
-        raise ValueError(f"daemon.json의 형식이 맞지 않습니다: {info_file}")
+        raise ValueError(f"{info_file}의 형식이 맞지 않습니다: {info_path}")
     return info
 
 
-def write_daemon_info(config_dir: Path, info: dict) -> None:
-    write_json_atomically(daemon_info_path(config_dir), info)
+def write_service_info(config_dir: Path, info_file: str, info: dict) -> None:
+    write_json_atomically(service_info_path(config_dir, info_file), info)
 
 
-def remove_daemon_info(config_dir: Path) -> None:
+def remove_service_info(config_dir: Path, info_file: str) -> None:
     try:
-        daemon_info_path(config_dir).unlink()
+        service_info_path(config_dir, info_file).unlink()
     except FileNotFoundError:
         pass

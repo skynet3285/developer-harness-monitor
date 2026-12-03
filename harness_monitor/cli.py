@@ -1,12 +1,11 @@
 """harness-monitor 명령 인터페이스.
 
 `ps`, `show`, `watch`, `list`는 이 설정 폴더의 데몬이 응답하면 API로 받고, 아니면 하네스 파일을 직접 읽는다.
-종료 코드: 성공 0, 사용자 입력 오류 1, `daemon status`에서 데몬이 꺼져 있음 3.
+종료 코드: 성공 0, 사용자 입력 오류 1, `daemon status`와 `web status`에서 서비스가 꺼져 있음 3.
 """
 
 import argparse
 import datetime
-import http.client
 import itertools
 import json
 import os
@@ -14,18 +13,21 @@ import shutil
 import sys
 import time
 import unicodedata
-import urllib.error
-import urllib.request
 from pathlib import Path
-from typing import Callable, List, Optional, Tuple
-from urllib.parse import urlencode
+from typing import List, Optional
 
-from harness_monitor import config, daemon, harness_files, snapshot
+from harness_monitor import config, daemon, harness_files, snapshot, web
+from harness_monitor.data_source import (
+    describe_source,
+    find_running_daemon_port,
+    load_cycle_detail,
+    load_harness_detail,
+    load_status,
+)
 
 EXIT_SUCCESS = 0
 EXIT_USER_ERROR = 1
 
-API_TIMEOUT_SECONDS = 5.0
 DEFAULT_WATCH_INTERVAL_SECONDS = 2.0
 CLEAR_SCREEN = "\033[2J\033[H"
 FEEDBACK_LIMIT_PER_ROUND = 5
@@ -35,7 +37,7 @@ COLUMN_GAP = "  "
 ELLIPSIS = "…"
 EMPTY_CELL = "-"
 IDLE_STATE = "쉬는 중"
-PS_HEADERS = ["하네스", "사이클", "작업", "단계", "회차", "상태", "세션", "피드백", "에이전트", "마지막 활동"]
+PS_HEADERS = ["하네스", "사이클", "작업", "단계", "회차", "상태", "세션", "피드백", "에이전트", "마지막 활동", "지금 하는 일"]
 LIST_HEADERS = ["하네스", "경로", "진행 중인 사이클"]
 HISTORY_HEADERS = ["시각", "작업", "버전", "일", "누가", "내용"]
 SECTION_INDENT = "  "
@@ -49,113 +51,13 @@ EVENT_LABELS = {
     harness_files.EVENT_AGENT_START: "시작",
     harness_files.EVENT_AGENT_STOP: "끝",
     harness_files.EVENT_BLOCKED: "막힘",
+    harness_files.EVENT_REPORT: "보고",
 }
 NO_HARNESS_MESSAGE = "등록한 하네스가 없습니다. harness-monitor add <하네스 폴더>로 등록합니다."
-LOCAL_SOURCE_LINE = "데몬이 꺼져 있어 하네스 파일을 직접 읽음"
 
 
 class UserInputError(Exception):
     """사람이 준 입력으로는 명령을 할 수 없다. 메시지는 사람에게 보여 줄 한국어 설명이다."""
-
-
-class DaemonUnavailableError(Exception):
-    """데몬 API 호출이 실패했다. 하네스 파일을 직접 읽는 쪽으로 넘어간다."""
-
-
-# ---------- 데몬 API 또는 직접 읽기 ----------
-
-def find_running_daemon_port(config_dir: Path) -> Optional[int]:
-    state = daemon.inspect_daemon(config_dir)
-    if state.kind != daemon.STATE_RUNNING:
-        return None
-    return state.info["port"]
-
-
-def request_daemon(port: int, api_path: str) -> dict:
-    """데몬 API의 JSON 응답.
-
-    예외: 404이면 snapshot.NotFoundError, 409이면 snapshot.AmbiguousError(데몬의 설명을 그대로 담는다).
-    그 밖의 실패는 DaemonUnavailableError.
-    """
-    url = daemon.daemon_url(port) + api_path.lstrip("/")
-    try:
-        with urllib.request.urlopen(url, timeout=API_TIMEOUT_SECONDS) as response:
-            return json.loads(response.read().decode("utf-8"))
-    except urllib.error.HTTPError as error:
-        message = read_error_message(error)
-        if error.code == 404 and message:
-            raise snapshot.NotFoundError(message)
-        if error.code == 409 and message:
-            raise snapshot.AmbiguousError(message)
-        raise DaemonUnavailableError(str(error))
-    except (OSError, ValueError, http.client.HTTPException) as error:
-        raise DaemonUnavailableError(str(error))
-
-
-def read_error_message(error: urllib.error.HTTPError) -> Optional[str]:
-    try:
-        body = json.loads(error.read().decode("utf-8"))
-    except (OSError, ValueError):
-        return None
-    return body.get("error") if isinstance(body, dict) else None
-
-
-def load_view(config_dir: Path, api_path: str, build_locally: Callable[[], dict]) -> Tuple[dict, Optional[int]]:
-    """(값, 받은 데몬의 포트). 데몬이 꺼져 있거나 API 호출이 실패하면 직접 읽고 포트는 None이다."""
-    port = find_running_daemon_port(config_dir)
-    if port is not None:
-        try:
-            return request_daemon(port, api_path), port
-        except DaemonUnavailableError:
-            pass
-    return build_locally(), None
-
-
-def describe_source(daemon_port: Optional[int]) -> str:
-    if daemon_port is None:
-        return LOCAL_SOURCE_LINE
-    return f"데몬 {daemon.daemon_url(daemon_port)} 에서 받음"
-
-
-def spec_for_daemon(spec: str) -> str:
-    """하네스 지정을 데몬에 보낼 형태로. 경로는 데몬의 현재 폴더와 상관없게 절대 경로로 바꾼다.
-
-    하네스 이름과 title에는 `/`가 들어가지 않으므로 `/`가 있으면 경로로 본다.
-    """
-    if os.sep in spec or spec in (".", ".."):
-        return snapshot.to_absolute_path(spec)
-    return spec
-
-
-def load_status(config_dir: Path, include_finished: bool) -> Tuple[dict, Optional[int]]:
-    def build_locally() -> dict:
-        settings = config.load_config(config_dir)
-        return snapshot.build_status(
-            settings["harnesses"], datetime.datetime.now(), include_finished=include_finished, source="local"
-        )
-
-    api_path = "/api/status?all=1" if include_finished else "/api/status"
-    return load_view(config_dir, api_path, build_locally)
-
-
-def load_harness_detail(config_dir: Path, spec: str) -> Tuple[dict, Optional[int]]:
-    def build_locally() -> dict:
-        settings = config.load_config(config_dir)
-        harness_path = snapshot.select_harness_path(settings["harnesses"], spec)
-        return snapshot.build_harness(harness_path, datetime.datetime.now(), include_finished=True)
-
-    api_path = "/api/harness?" + urlencode({"harness": spec_for_daemon(spec)})
-    return load_view(config_dir, api_path, build_locally)
-
-
-def load_cycle_detail(config_dir: Path, spec: str, cycle_name: str) -> Tuple[dict, Optional[int]]:
-    def build_locally() -> dict:
-        settings = config.load_config(config_dir)
-        harness_path = snapshot.select_harness_path(settings["harnesses"], spec)
-        return snapshot.build_cycle_detail(harness_path, cycle_name, datetime.datetime.now())
-
-    api_path = "/api/cycle?" + urlencode({"harness": spec_for_daemon(spec), "cycle": cycle_name})
-    return load_view(config_dir, api_path, build_locally)
 
 
 # ---------- 표 출력 ----------
@@ -243,15 +145,56 @@ def describe_event(entry: dict) -> str:
     return " ".join(part for part in parts if part)
 
 
-def describe_last_activity(cycle: dict, now: datetime.datetime) -> str:
-    """`HH:MM:SS <경과> 전 <agent> <tool> <target>`. 활동이 없으면 `-`."""
+def describe_action(action: dict) -> str:
+    """`설명 · 대상`. 설명이 없거나 대상에 들어 있으면 대상만, 대상이 비면 설명만.
+
+    Agent 도구는 대상이 `<종류>: <설명>`이라 설명이 대상에 들어 있어 대상만 나온다.
+    """
+    description = action.get("description")
+    target = action.get("target")
+    if not target:
+        return description or ""
+    if description and description not in target:
+        return f"{description} · {target}"
+    return target
+
+
+def describe_current_action(cycle: dict) -> str:
+    """`ps`의 지금 하는 일 칸. 설명이 있고 대상에 들어 있지 않으면 설명, 아니면 대상. 둘 다 없으면 `-`."""
+    action = cycle["current_action"]
+    if action is None:
+        return EMPTY_CELL
+    description = action.get("description")
+    target = action.get("target")
+    if description and (not target or description not in target):
+        return description
+    return target or EMPTY_CELL
+
+
+def describe_last_activity_time(cycle: dict, now: datetime.datetime) -> str:
+    """`HH:MM:SS <경과> 전`. 활동이 없으면 `-`."""
     last_activity = cycle["last_activity"]
     if last_activity is None:
         return EMPTY_CELL
     parts = [format_clock(last_activity["time"], now)]
     if cycle["idle_seconds"] is not None:
         parts.append(f"{format_elapsed(cycle['idle_seconds'])} 전")
-    parts.append(describe_event(last_activity))
+    return " ".join(parts)
+
+
+def describe_last_activity(cycle: dict, now: datetime.datetime) -> str:
+    """`HH:MM:SS <경과> 전 <agent> <tool> <target>`. 활동이 없으면 `-`."""
+    last_activity = cycle["last_activity"]
+    if last_activity is None:
+        return EMPTY_CELL
+    return f"{describe_last_activity_time(cycle, now)} {describe_event(last_activity)}".strip()
+
+
+def describe_recent_action(action: dict, now: datetime.datetime) -> str:
+    """`show`의 최근 행동 줄. `HH:MM:SS <agent> <tool> <설명 · 대상>`. `blocked`는 `describe_event` 형식."""
+    if action["event"] != harness_files.EVENT_TOOL:
+        return f"{format_clock(action['time'], now)} {describe_event(action)}"
+    parts = [format_clock(action["time"], now), action["agent"], action["tool"], describe_action(action)]
     return " ".join(part for part in parts if part)
 
 
@@ -291,7 +234,8 @@ def make_cycle_row(title: str, cycle: dict, now: datetime.datetime) -> List[str]
         cycle["session"]["state"],
         describe_feedback(cycle["feedback"]),
         describe_running_agents(cycle),
-        describe_last_activity(cycle, now),
+        describe_last_activity_time(cycle, now),
+        describe_current_action(cycle),
     ]
 
 
@@ -469,8 +413,14 @@ def print_cycle_detail(detail: dict, daemon_port: Optional[int]) -> None:
     print_section("실행 중인 에이전트", [describe_running_agent(agent, now) for agent in detail["running_agents"]])
     print_section(
         "최근 행동",
-        [f"{format_clock(entry['time'], now)} {describe_event(entry)}" for entry in detail["recent_actions"]],
+        [describe_recent_action(action, now) for action in detail["recent_actions"]],
     )
+    last_report = detail["last_report"]
+    if last_report is None:
+        print_section("마지막 보고", [])
+    else:
+        report_title = f"마지막 보고 ({last_report['agent'] or EMPTY_CELL} · {format_clock(last_report['time'], now)})"
+        print_section(report_title, [last_report["report"]])
     history_rows = [HISTORY_HEADERS] + [
         [row["time"], row["task"], row["version"], row["action"], row["actor"], row["content"]]
         for row in detail["history"]
@@ -512,13 +462,14 @@ def run_watch(args, config_dir: Path) -> int:
 
 def run_config(args, config_dir: Path) -> int:
     settings = config.load_config(config_dir)
-    if args.port is not None and not 0 <= args.port <= MAX_PORT:
-        raise UserInputError(f"포트는 0부터 {MAX_PORT} 사이로 줍니다: {args.port}")
+    validate_port(args.port)
+    validate_port(args.web_port)
     for option_name, value in (("--log-max-bytes", args.log_max_bytes), ("--log-backup-count", args.log_backup_count)):
         if value is not None and value < 1:
             raise UserInputError(f"{option_name}는 1 이상으로 줍니다: {value}")
     changes = {
         "port": args.port,
+        "web_port": args.web_port,
         "log_max_bytes": args.log_max_bytes,
         "log_backup_count": args.log_backup_count,
     }
@@ -529,17 +480,25 @@ def run_config(args, config_dir: Path) -> int:
         print("설정을 저장했습니다.")
     print(f"설정 폴더: {config_dir}")
     print(f"포트: {settings['port']}")
+    print(f"웹 포트: {settings['web_port']}")
     print(f"로그 크기 한도: {settings['log_max_bytes']} 바이트")
     print(f"로그 보관 개수: {settings['log_backup_count']}개")
     print(f"등록한 하네스: {len(settings['harnesses'])}개")
     if changed_values:
-        print("포트와 로그 설정은 데몬을 다시 띄워야 반영됩니다: harness-monitor daemon stop 뒤 harness-monitor daemon start")
+        print(
+            "포트와 로그 설정은 데몬을 다시 띄워야 반영됩니다: harness-monitor daemon stop 뒤 harness-monitor daemon start."
+            " 웹 대시보드는 harness-monitor web stop 뒤 harness-monitor web start"
+        )
     return EXIT_SUCCESS
 
 
+def validate_port(port: Optional[int]) -> None:
+    if port is not None and not 0 <= port <= MAX_PORT:
+        raise UserInputError(f"포트는 0부터 {MAX_PORT} 사이로 줍니다: {port}")
+
+
 def run_daemon_command(args, config_dir: Path) -> int:
-    if args.port is not None and not 0 <= args.port <= MAX_PORT:
-        raise UserInputError(f"포트는 0부터 {MAX_PORT} 사이로 줍니다: {args.port}")
+    validate_port(args.port)
     if args.action == "start":
         return daemon.start_daemon(config_dir, args.port)
     if args.action == "stop":
@@ -547,6 +506,20 @@ def run_daemon_command(args, config_dir: Path) -> int:
     if args.action == "status":
         return daemon.print_daemon_status(config_dir)
     return daemon.run_daemon(config_dir, args.port)
+
+
+def run_web_command(args, config_dir: Path) -> int:
+    validate_port(args.port)
+    if args.action == "start":
+        return web.start_web(config_dir, args.port)
+    if args.action == "stop":
+        return web.stop_web(config_dir)
+    if args.action == "status":
+        exit_code = web.print_web_status(config_dir)
+        if exit_code == EXIT_SUCCESS:
+            print(describe_source(find_running_daemon_port(config_dir)))
+        return exit_code
+    return web.run_web(config_dir, args.port)
 
 
 # ---------- 인자 ----------
@@ -593,6 +566,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     config_parser = commands.add_parser("config", help="설정 보기와 바꾸기")
     config_parser.add_argument("--port", type=int, help="데몬 포트")
+    config_parser.add_argument("--web-port", type=int, help="웹 대시보드 포트")
     config_parser.add_argument("--log-max-bytes", type=int, metavar="N", help="daemon.log 한 파일의 크기 한도(바이트)")
     config_parser.add_argument(
         "--log-backup-count", type=int, metavar="N", help="돌린 뒤 남기는 daemon.log.1 ~ .N 파일 수"
@@ -603,6 +577,11 @@ def build_parser() -> argparse.ArgumentParser:
     daemon_parser.add_argument("action", choices=["start", "stop", "status", "run"])
     daemon_parser.add_argument("--port", type=int, help="포트. 없으면 config.json의 port, 0이면 운영체제가 고른다")
     daemon_parser.set_defaults(handler=run_daemon_command)
+
+    web_parser = commands.add_parser("web", help="웹 대시보드 시작, 중지, 상태 확인, 포그라운드 실행")
+    web_parser.add_argument("action", choices=["start", "stop", "status", "run"])
+    web_parser.add_argument("--port", type=int, help="포트. 없으면 config.json의 web_port, 0이면 운영체제가 고른다")
+    web_parser.set_defaults(handler=run_web_command)
     return parser
 
 

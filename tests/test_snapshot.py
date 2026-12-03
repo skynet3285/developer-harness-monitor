@@ -204,6 +204,90 @@ class CycleValueTest(SnapshotTestCase):
         self.assertIsNone(value["feedback"])
 
 
+class CurrentActionAndReportTest(SnapshotTestCase):
+    def test_new_and_old_entries_mixed(self):
+        cycle = support.make_cycle(
+            self.harness,
+            "mixed",
+            activity=[
+                support.activity_entry(NOW - timedelta(seconds=30), "tool", tool="Bash", target="ls"),
+                support.activity_entry(
+                    NOW - timedelta(seconds=20), "tool", agent="design-agent", agent_id="a1",
+                    tool="Bash", target="python3 -m unittest", description="테스트 실행",
+                ),
+                support.activity_entry(NOW - timedelta(seconds=10), "turn_end", report="설계를 끝냈다."),
+            ],
+        )
+        value = self.build_cycle(cycle)
+        self.assertEqual(
+            value["current_action"],
+            {
+                "time": (NOW - timedelta(seconds=20)).isoformat(timespec="seconds"),
+                "agent": "design-agent",
+                "agent_id": "a1",
+                "event": "tool",
+                "tool": "Bash",
+                "target": "python3 -m unittest",
+                "description": "테스트 실행",
+            },
+        )
+        self.assertEqual(
+            value["last_report"],
+            {
+                "time": (NOW - timedelta(seconds=10)).isoformat(timespec="seconds"),
+                "agent": "개발자",
+                "event": "turn_end",
+                "report": "설계를 끝냈다.",
+            },
+        )
+
+    def test_old_entries_only(self):
+        cycle = support.make_cycle(
+            self.harness, "old", activity=[support.activity_entry(NOW, "tool", tool="Read", target="a.py")]
+        )
+        value = self.build_cycle(cycle)
+        self.assertEqual(value["current_action"]["target"], "a.py")
+        self.assertIsNone(value["current_action"]["description"])
+        self.assertIsNone(value["last_report"])
+
+    def test_report_comes_from_last_entry_with_report(self):
+        cycle = support.make_cycle(
+            self.harness,
+            "reports",
+            activity=[
+                support.activity_entry(NOW - timedelta(seconds=30), "agent_stop", agent="design-agent", report="에이전트 보고"),
+                support.activity_entry(NOW - timedelta(seconds=20), "report", report="핸드백 보고"),
+                support.activity_entry(NOW - timedelta(seconds=10), "turn_end"),
+            ],
+        )
+        last_report = self.build_cycle(cycle)["last_report"]
+        self.assertEqual((last_report["event"], last_report["report"]), ("report", "핸드백 보고"))
+
+    def test_no_tool_call_means_no_current_action(self):
+        cycle = support.make_cycle(self.harness, "idle", activity=[support.activity_entry(NOW, "turn_start")])
+        self.assertIsNone(self.build_cycle(cycle)["current_action"])
+
+    def test_finished_cycle_has_no_current_action_but_keeps_report(self):
+        cycle = support.make_cycle(
+            self.harness,
+            "done",
+            position={"상태": "완료"},
+            activity=[
+                support.activity_entry(NOW - timedelta(seconds=5), "tool", tool="Bash", target="ls"),
+                support.activity_entry(NOW, "turn_end", report="끝냈다."),
+            ],
+        )
+        value = self.build_cycle(cycle)
+        self.assertIsNone(value["current_action"])
+        self.assertEqual(value["last_report"]["report"], "끝냈다.")
+
+    def test_blank_description_is_none(self):
+        cycle = support.make_cycle(
+            self.harness, "blank", activity=[support.activity_entry(NOW, "tool", tool="Bash", target="ls", description=" ")]
+        )
+        self.assertIsNone(self.build_cycle(cycle)["current_action"]["description"])
+
+
 class HarnessValueTest(SnapshotTestCase):
     def test_include_finished(self):
         support.make_cycle(self.harness, "active")
@@ -251,6 +335,17 @@ class CycleDetailTest(SnapshotTestCase):
         self.assertEqual([row["content"] for row in detail["history"]], [f"줄 {minute}" for minute in range(2, 12)])
         self.assertEqual(len(detail["recent_actions"]), 10)
         self.assertEqual(detail["recent_actions"][-1]["event"], "blocked")
+        for action in detail["recent_actions"]:
+            self.assertEqual(set(action), set(snapshot.ACTION_KEYS))
+
+    def test_recent_actions_carry_description(self):
+        support.make_cycle(
+            self.harness,
+            "described",
+            activity=[support.activity_entry(NOW, "tool", tool="Bash", target="ls", description="목록 보기")],
+        )
+        detail = snapshot.build_cycle_detail(str(self.harness), "described", NOW, is_claude_running=is_claude_pid)
+        self.assertEqual(detail["recent_actions"][0]["description"], "목록 보기")
 
     def test_missing_cycle(self):
         with self.assertRaises(snapshot.NotFoundError):

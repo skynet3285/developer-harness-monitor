@@ -49,6 +49,7 @@ EVENT_TOOL = "tool"
 EVENT_BLOCKED = "blocked"
 EVENT_AGENT_START = "agent_start"
 EVENT_AGENT_STOP = "agent_stop"
+EVENT_REPORT = "report"
 
 # 세션 상태. 하네스 `cycle`이 출력하는 글과 같다.
 SESSION_WORKING = "일하는 중"
@@ -230,6 +231,23 @@ def find_recent_tool_events(entries: List[dict], count: int) -> List[dict]:
     """에이전트 구분 없이 `tool`, `blocked` 항목의 마지막 `count`개."""
     tool_events = [e for e in entries if e.get("event") in (EVENT_TOOL, EVENT_BLOCKED)]
     return tool_events[-count:] if count > 0 else []
+
+
+def find_last_tool_call(entries: List[dict]) -> Optional[dict]:
+    """마지막 `tool` 항목. 없으면 None."""
+    for entry in reversed(entries):
+        if entry.get("event") == EVENT_TOOL:
+            return entry
+    return None
+
+
+def find_last_report(entries: List[dict]) -> Optional[dict]:
+    """`report`가 비어 있지 않은 문자열인 마지막 항목(`turn_end`, `agent_stop`, `report`). 없으면 None."""
+    for entry in reversed(entries):
+        report = entry.get("report")
+        if isinstance(report, str) and report.strip():
+            return entry
+    return None
 
 
 def is_valid_pid(value) -> bool:

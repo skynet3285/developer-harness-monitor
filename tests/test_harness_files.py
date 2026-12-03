@@ -209,6 +209,46 @@ class RecentActionsTest(unittest.TestCase):
         self.assertEqual([entry["event"] for entry in recent], ["tool", "blocked"])
 
 
+class LastToolCallAndReportTest(unittest.TestCase):
+    def test_last_tool_call_ignores_other_events(self):
+        entries = [
+            support.activity_entry(NOW, "tool", tool="Read", target="1"),
+            support.activity_entry(NOW, "tool", tool="Bash", target="2"),
+            support.activity_entry(NOW, "blocked", tool="Edit"),
+            support.activity_entry(NOW, "turn_end"),
+        ]
+        self.assertEqual(harness_files.find_last_tool_call(entries)["target"], "2")
+
+    def test_last_tool_call_is_none_without_tool_entries(self):
+        entries = [support.activity_entry(NOW, "turn_start"), support.activity_entry(NOW, "blocked", tool="Edit")]
+        self.assertIsNone(harness_files.find_last_tool_call(entries))
+        self.assertIsNone(harness_files.find_last_tool_call([]))
+
+    def test_last_report_is_last_entry_with_report_text(self):
+        entries = [
+            support.activity_entry(NOW, "turn_end", report="첫 보고"),
+            support.activity_entry(NOW, "report", report="둘째 보고"),
+            support.activity_entry(NOW, "tool", tool="Bash", target="ls"),
+            support.activity_entry(NOW, "turn_end"),
+        ]
+        last_report = harness_files.find_last_report(entries)
+        self.assertEqual(last_report["event"], "report")
+        self.assertEqual(last_report["report"], "둘째 보고")
+
+    def test_last_report_skips_blank_and_non_string_reports(self):
+        entries = [
+            support.activity_entry(NOW, "agent_stop", report="유효한 보고"),
+            support.activity_entry(NOW, "turn_end", report="   "),
+            support.activity_entry(NOW, "turn_end", report=""),
+            support.activity_entry(NOW, "agent_stop", report=123),
+        ]
+        self.assertEqual(harness_files.find_last_report(entries)["report"], "유효한 보고")
+
+    def test_last_report_is_none_without_reports(self):
+        self.assertIsNone(harness_files.find_last_report([support.activity_entry(NOW, "turn_end")]))
+        self.assertIsNone(harness_files.find_last_report([]))
+
+
 class SessionAndRequirementTest(HarnessFilesTestCase):
     def test_session_id(self):
         harness = support.make_harness(self.root, name="펭귄")

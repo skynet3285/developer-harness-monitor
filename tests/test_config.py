@@ -37,20 +37,20 @@ LOG_DEFAULTS = {"log_max_bytes": 1048576, "log_backup_count": 3}
 
 class LoadAndSaveConfigTest(ConfigTestCase):
     def test_defaults_without_file(self):
-        self.assertEqual(config.load_config(self.config_dir), {**LOG_DEFAULTS, "port": 8765, "harnesses": []})
+        self.assertEqual(config.load_config(self.config_dir), {**LOG_DEFAULTS, "port": 8765, "web_port": 8766, "harnesses": []})
         self.assertFalse(self.config_dir.exists())
 
     def test_missing_keys_use_defaults(self):
         self.config_dir.mkdir()
         (self.config_dir / "config.json").write_text('{"port": 9000}', encoding="utf-8")
-        self.assertEqual(config.load_config(self.config_dir), {**LOG_DEFAULTS, "port": 9000, "harnesses": []})
+        self.assertEqual(config.load_config(self.config_dir), {**LOG_DEFAULTS, "port": 9000, "web_port": 8766, "harnesses": []})
 
     def test_unknown_keys_are_dropped(self):
         self.config_dir.mkdir()
         config_file = self.config_dir / "config.json"
         config_file.write_text('{"stall_minutes": 5, "harnesses": ["/하네스"]}', encoding="utf-8")
         loaded = config.load_config(self.config_dir)
-        self.assertEqual(loaded, {**LOG_DEFAULTS, "port": 8765, "harnesses": ["/하네스"]})
+        self.assertEqual(loaded, {**LOG_DEFAULTS, "port": 8765, "web_port": 8766, "harnesses": ["/하네스"]})
         config.save_config(self.config_dir, loaded)
         self.assertNotIn("stall_minutes", json.loads(config_file.read_text(encoding="utf-8")))
 
@@ -61,7 +61,7 @@ class LoadAndSaveConfigTest(ConfigTestCase):
             config.load_config(self.config_dir)
 
     def test_save_then_load(self):
-        saved = {**LOG_DEFAULTS, "port": 9000, "harnesses": ["/한글/경로"]}
+        saved = {**LOG_DEFAULTS, "port": 9000, "web_port": 9001, "harnesses": ["/한글/경로"]}
         config.save_config(self.config_dir, saved)
         self.assertEqual(config.load_config(self.config_dir), saved)
         self.assertEqual(json.loads((self.config_dir / "config.json").read_text(encoding="utf-8")), saved)
@@ -100,22 +100,33 @@ class ReadLogSettingsTest(unittest.TestCase):
             self.read(1024, 0)
 
 
-class DaemonInfoTest(ConfigTestCase):
+class ServiceInfoTest(ConfigTestCase):
     def test_write_read_remove(self):
         self.config_dir.mkdir()
-        self.assertIsNone(config.read_daemon_info(self.config_dir))
-        info = {"pid": 123, "host": "127.0.0.1", "port": 8765, "started_at": "2026-12-03T02:00:00"}
-        config.write_daemon_info(self.config_dir, info)
-        self.assertEqual(config.read_daemon_info(self.config_dir), info)
-        config.remove_daemon_info(self.config_dir)
-        config.remove_daemon_info(self.config_dir)
-        self.assertIsNone(config.read_daemon_info(self.config_dir))
+        for info_file in ("daemon.json", "web.json"):
+            with self.subTest(info_file=info_file):
+                self.assertIsNone(config.read_service_info(self.config_dir, info_file))
+                info = {"pid": 123, "host": "127.0.0.1", "port": 8765, "started_at": "2026-12-03T02:00:00"}
+                config.write_service_info(self.config_dir, info_file, info)
+                self.assertEqual(config.read_service_info(self.config_dir, info_file), info)
+                config.remove_service_info(self.config_dir, info_file)
+                config.remove_service_info(self.config_dir, info_file)
+                self.assertIsNone(config.read_service_info(self.config_dir, info_file))
 
-    def test_broken_daemon_info(self):
+    def test_files_are_independent(self):
         self.config_dir.mkdir()
-        (self.config_dir / "daemon.json").write_text('{"pid": "x"}', encoding="utf-8")
-        with self.assertRaises(ValueError):
-            config.read_daemon_info(self.config_dir)
+        info = {"pid": 123, "host": "127.0.0.1", "port": 8765}
+        config.write_service_info(self.config_dir, "web.json", info)
+        self.assertIsNone(config.read_service_info(self.config_dir, "daemon.json"))
+
+    def test_broken_service_info(self):
+        self.config_dir.mkdir()
+        (self.config_dir / "web.json").write_text('{"pid": "x"}', encoding="utf-8")
+        with self.assertRaisesRegex(ValueError, "web.json"):
+            config.read_service_info(self.config_dir, "web.json")
+
+    def test_log_path(self):
+        self.assertEqual(config.service_log_path(self.config_dir, "web.log"), self.config_dir / "web.log")
 
 
 if __name__ == "__main__":
