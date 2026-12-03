@@ -6,8 +6,9 @@ CLI가 하네스 파일을 직접 읽을 때와 데몬이 API로 줄 때 같은 
 
 import datetime
 import os
+import threading
 from pathlib import Path
-from typing import Callable, List, Optional
+from typing import Callable, Dict, List, Optional, Tuple
 
 from developer_harness_monitor import harness_files, processes
 
@@ -21,6 +22,12 @@ UNREADABLE_PREFIX = "읽을 수 없습니다"
 MISSING_POSITION_ERROR = "record.md에 현재 위치가 없습니다"
 ACTION_KEYS = ("time", "agent", "agent_id", "event", "tool", "target", "description")
 REPORT_KEYS = ("time", "agent", "event", "report")
+WORK_ENTRY_KEYS = ("time", "event", "agent_id", "pid", "session_id")
+
+# 돌린 파일(activity.log.1~.3)의 해석 결과: {사이클 경로: (서명, 작업 시간 계산에 쓰는 항목, .3 있음)}.
+# 돌린 파일은 훅이 돌릴 때만 바뀌므로 서명이 같으면 다시 읽지 않는다. 데몬과 웹 서버의 요청 스레드가 함께 쓴다.
+rotated_activity_cache: Dict[str, Tuple[tuple, List[dict], bool]] = {}
+rotated_activity_cache_lock = threading.Lock()
 
 
 class NotFoundError(Exception):
@@ -193,6 +200,53 @@ def measure_times(
     }
 
 
+def keep_work_entry_keys(entries: List[dict]) -> List[dict]:
+    """작업 시간 계산에 쓰는 항목(`agent_id`가 있는 기록과 `session_end`)만 필요한 키로 줄인다."""
+    kept_entries = []
+    for entry in entries:
+        agent_id = entry.get("agent_id")
+        is_agent_entry = isinstance(agent_id, str) and bool(agent_id)
+        if is_agent_entry or entry.get("event") == harness_files.EVENT_SESSION_END:
+            kept_entries.append({key: entry.get(key) for key in WORK_ENTRY_KEYS})
+    return kept_entries
+
+
+def read_rotated_activity_cached(cycle_path) -> Tuple[List[dict], bool]:
+    """`harness_files.read_rotated_activity`의 결과를 돌린 파일의 서명이 같은 동안 재사용한다.
+
+    돌려주는 항목은 작업 시간 계산에 쓰는 키(`WORK_ENTRY_KEYS`)만 가진다.
+    예외: 돌린 파일을 읽지 못하면 `OSError`. 이때는 저장하지 않는다.
+    """
+    cache_key = str(cycle_path)
+    signature = harness_files.rotated_activity_signature(cycle_path)
+    with rotated_activity_cache_lock:
+        cached = rotated_activity_cache.get(cache_key)
+    if cached is not None and cached[0] == signature:
+        return cached[1], cached[2]
+    entries, has_third_file = harness_files.read_rotated_activity(cycle_path)
+    kept_entries = keep_work_entry_keys(entries)
+    with rotated_activity_cache_lock:
+        rotated_activity_cache[cache_key] = (signature, kept_entries, has_third_file)
+    return kept_entries, has_third_file
+
+
+def measure_cycle_work_seconds(
+    cycle_path,
+    entries: List[dict],
+    is_finished: bool,
+    now: datetime.datetime,
+    is_claude_running: Callable[[int], bool],
+) -> Optional[int]:
+    """사이클 값의 `work_seconds`. `entries`는 activity.log의 항목이다. 돌린 파일을 읽지 못하면 None."""
+    try:
+        rotated_entries, has_third_file = read_rotated_activity_cached(cycle_path)
+    except OSError:
+        return None
+    return harness_files.measure_work_seconds(
+        rotated_entries + entries, has_third_file, is_finished, now, is_claude_running
+    )
+
+
 def make_unreadable_cycle(cycle_path, error: str) -> dict:
     """읽지 못한 사이클의 값. 이름과 `error` 말고는 `-`, `null`, 빈 값이다."""
     return {
@@ -207,6 +261,7 @@ def make_unreadable_cycle(cycle_path, error: str) -> dict:
         "started_at": None,
         "ended_at": None,
         "duration_seconds": None,
+        "work_seconds": None,
         "requirement": None,
         "error": error,
         "running_agents": [],
@@ -256,6 +311,7 @@ def read_cycle(cycle_path, now: datetime.datetime, is_claude_running: Callable[[
         "feedback": harness_files.parse_feedback_counts(position.get(harness_files.POSITION_FEEDBACK)),
         "is_finished": is_finished,
         **times,
+        "work_seconds": measure_cycle_work_seconds(cycle_path, entries, is_finished, now, is_claude_running),
         "requirement": harness_files.read_requirement_line(cycle_path),
         "error": None if position else MISSING_POSITION_ERROR,
         "running_agents": running_agents,

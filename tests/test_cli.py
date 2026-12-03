@@ -18,7 +18,7 @@ from developer_harness_monitor.cli import (
     format_clock,
 )
 
-PS_HEADERS = ["하네스", "사이클", "시작", "상태", "세션", "위치", "에이전트", "마지막 활동", "지금 하는 일"]
+PS_HEADERS = ["하네스", "사이클", "시작", "작업 시간", "상태", "세션", "위치", "에이전트", "마지막 활동", "지금 하는 일"]
 STATUS_KEYS = {"generated_at", "source", "include_finished", "harnesses"}
 HARNESS_KEYS = {"path", "name", "title", "label", "error", "cycles"}
 CYCLE_KEYS = {
@@ -33,6 +33,7 @@ CYCLE_KEYS = {
     "started_at",
     "ended_at",
     "duration_seconds",
+    "work_seconds",
     "requirement",
     "error",
     "running_agents",
@@ -90,6 +91,11 @@ class CliTestCase(support.MonitorTestCase):
         }
         options.update(cycle_options)
         return support.make_cycle(self.harness, cycle_name, **options)
+
+    def run_json(self, *args):
+        completed = self.run_cli(*args)
+        self.assert_succeeded(completed)
+        return completed.stdout, json.loads(completed.stdout)
 
     def ps_lines(self, *args, columns=None):
         completed = self.run_cli("ps", *args, columns=columns)
@@ -421,6 +427,57 @@ class PsTruncationTest(CliTestCase):
         self.assertTrue(self.find_line(lines, "long-target").endswith("…"))
 
 
+class WorkTimeCliTest(CliTestCase):
+    def setUp(self):
+        super().setUp()
+        start = self.now - timedelta(hours=2)
+        activity = [
+            support.activity_entry(start, "agent_start", agent="design-agent", agent_id="d1"),
+            support.activity_entry(start + timedelta(minutes=12), "agent_stop", agent="design-agent", agent_id="d1"),
+        ]
+        support.make_cycle(self.harness, "measured", position={"상태": "완료"}, activity=activity)
+        support.make_cycle(
+            self.harness,
+            "lost",
+            position={"상태": "완료"},
+            activity=activity,
+            rotated_activity={3: activity},
+        )
+        self.add(self.harness)
+
+    def test_ps_json_has_same_value_as_show_json(self):
+        _, status = self.run_json("ps", "-a", "--json")
+        _, detail = self.run_json("show", "펭귄", "measured", "--json")
+        listed = {cycle["name"]: cycle["work_seconds"] for cycle in status["harnesses"][0]["cycles"]}
+        self.assertEqual(listed, {"measured": 720, "lost": None})
+        self.assertEqual(detail["work_seconds"], 720)
+
+    def test_ps_header_and_row(self):
+        lines = self.ps_lines("-a")
+        self.assertEqual(split_cells(lines[0]), PS_HEADERS)
+        measured = split_cells(self.find_line(lines, "measured"))
+        self.assertEqual(measured[PS_HEADERS.index("작업 시간")], "12분")
+        lost = split_cells(self.find_line(lines, "lost"))
+        self.assertEqual(lost[PS_HEADERS.index("작업 시간")], "-")
+        self.assertEqual(PS_HEADERS.index("작업 시간"), PS_HEADERS.index("시작") + 1)
+
+    def test_show_harness_row(self):
+        lines = self.run_cli("show", "펭귄").stdout.splitlines()
+        header_cells = next(split_cells(line) for line in lines if "걸린 시간" in split_cells(line))
+        work_index = header_cells.index("작업 시간")
+        measured = split_cells(self.find_line(lines, "measured"))
+        self.assertEqual(measured[work_index], "12분")
+
+    def test_show_cycle_prints_work_time_after_duration(self):
+        lines = self.run_cli("show", "펭귄", "measured").stdout.splitlines()
+        duration_index = next(index for index, line in enumerate(lines) if line.startswith("걸린 시간:"))
+        self.assertEqual(lines[duration_index + 1], "작업 시간: 12분")
+
+    def test_show_cycle_prints_dash_for_null(self):
+        lines = self.run_cli("show", "펭귄", "lost").stdout.splitlines()
+        self.assertIn("작업 시간: -", lines)
+
+
 class ShowTest(CliTestCase):
     def setUp(self):
         super().setUp()
@@ -551,11 +608,6 @@ class JsonTest(CliTestCase):
         self.make_working_cycle("coupon", requirement="쿠폰을 만든다.")
         support.make_cycle(self.harness, "done", position={"상태": "완료"})
         self.add(self.harness)
-
-    def run_json(self, *args):
-        completed = self.run_cli(*args)
-        self.assert_succeeded(completed)
-        return completed.stdout, json.loads(completed.stdout)
 
     def test_ps_json(self):
         raw_output, status = self.run_json("ps", "--json")
@@ -762,7 +814,7 @@ class HistoryTest(TimelineCliTestCase):
         penguin_a = self.split_blocks(self.run_ok("history"))[0]
         self.assertEqual(
             split_cells(penguin_a[1]),
-            ["시작", "끝", "걸린 시간", "사이클", "상태", "위치", "세션", "지금 하는 일"],
+            ["시작", "끝", "걸린 시간", "작업 시간", "사이클", "상태", "위치", "세션", "지금 하는 일"],
         )
         date_lines = [line for line in penguin_a if re.fullmatch(r"\d{4}-\d{2}-\d{2}", line)]
         self.assertEqual(date_lines, ["2026-12-03", "2026-12-02", "2026-12-01", "2026-11-20", "2025-12-31"])
@@ -771,16 +823,16 @@ class HistoryTest(TimelineCliTestCase):
     def test_cycle_rows(self):
         penguin_a = self.split_blocks(self.run_ok("history"))[0]
         coupon = self.find_row(penguin_a, "coupon")
-        self.assertEqual((coupon[0], coupon[1], coupon[3], coupon[4], coupon[5]), ("2026-12-03 15:40", "-", "coupon", "작성 중", "설계 · v1"))
+        self.assertEqual((coupon[0], coupon[1], coupon[4], coupon[5], coupon[6]), ("2026-12-03 15:40", "-", "coupon", "작성 중", "설계 · v1"))
         self.assertNotEqual(coupon[2], "-")
         self.assertEqual(coupon[-1], "brief.md")
         self.assertEqual(
             self.find_row(penguin_a, "done-a"),
-            ["2026-12-02 09:10", "2026-12-02 11:02", "1시간 52분", "done-a", "완료", "-", "-", "-"],
+            ["2026-12-02 09:10", "2026-12-02 11:02", "1시간 52분", "0초", "done-a", "완료", "-", "-", "-"],
         )
         self.assertEqual(
-            self.find_row(penguin_a, "stopped-a")[:5],
-            ["2026-12-01 10:00", "2026-12-01 10:45", "45분", "stopped-a", "중지"],
+            self.find_row(penguin_a, "stopped-a")[:6],
+            ["2026-12-01 10:00", "2026-12-01 10:45", "45분", "0초", "stopped-a", "중지"],
         )
         self.assertEqual(self.find_row(penguin_a, "new-year")[:3], ["2025-12-31 23:50", "2026-01-01 00:20", "30분"])
         self.assertEqual(self.find_row(penguin_a, "no-history")[:3], ["2026-11-20 08:00", "2026-11-20 08:00", "0초"])
@@ -851,7 +903,7 @@ class TimelineShowTest(TimelineCliTestCase):
         self.assertEqual(lines[0], PENGUIN_B_LABEL)
         self.assertEqual(lines[1], f"경로: {self.fixture.penguin_b}")
         self.assertEqual(lines[2], "이름: 펭귄")
-        self.assertEqual(split_cells(lines[4])[:4], ["시작", "끝", "걸린 시간", "사이클"])
+        self.assertEqual(split_cells(lines[4])[:5], ["시작", "끝", "걸린 시간", "작업 시간", "사이클"])
         self.assertEqual(lines[5], "2026-12-03")
         self.assertEqual(self.find_row(lines, "done-b")[:3], ["2026-12-02 14:00", "2026-12-02 15:30", "1시간 30분"])
 

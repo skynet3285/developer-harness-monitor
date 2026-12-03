@@ -113,6 +113,11 @@ def format_record(cycle_name: str, position: Dict[str, str], options: Dict[str, 
     )
 
 
+def write_activity_file(path, activity: list) -> None:
+    lines = [line if isinstance(line, str) else json.dumps(line, ensure_ascii=False) for line in activity]
+    Path(path).write_text("".join(line + "\n" for line in lines), encoding="utf-8")
+
+
 def make_cycle(
     harness,
     cycle_name: str,
@@ -120,6 +125,7 @@ def make_cycle(
     options: Optional[Dict[str, str]] = None,
     history=None,
     activity: Optional[list] = None,
+    rotated_activity: Optional[Dict[int, list]] = None,
     session_id: Optional[str] = None,
     requirement: Optional[str] = None,
     record_modified_at: Optional[datetime.datetime] = None,
@@ -128,6 +134,7 @@ def make_cycle(
 
     - `position`: 현재 위치에서 기본값(`DEFAULT_POSITION`)과 다른 칸만 준다.
     - `activity`: activity.log의 줄. dict는 JSON 한 줄로, 문자열은 그대로 쓴다(깨진 줄 시험용). None이면 파일이 없다.
+    - `rotated_activity`: 돌린 파일(`activity.log.<번호>`, 번호는 1~3)의 줄. `activity`와 같은 형식이다.
     - `record_modified_at`: record.md의 수정 시각을 이 시각으로 돌린다.
     """
     folder = Path(harness) / "cycles" / cycle_name
@@ -140,8 +147,9 @@ def make_cycle(
     )
     (folder / "record.md").write_text(record_text, encoding="utf-8")
     if activity is not None:
-        lines = [line if isinstance(line, str) else json.dumps(line, ensure_ascii=False) for line in activity]
-        (folder / "activity.log").write_text("".join(line + "\n" for line in lines), encoding="utf-8")
+        write_activity_file(folder / "activity.log", activity)
+    for number, rotated_lines in (rotated_activity or {}).items():
+        write_activity_file(folder / f"activity.log.{number}", rotated_lines)
     if session_id is not None:
         (folder / "session").write_text(session_id + "\n", encoding="utf-8")
     if requirement is not None:

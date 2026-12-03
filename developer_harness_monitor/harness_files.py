@@ -19,6 +19,8 @@ CONFIG_NAME_KEY = "name"
 CYCLES_FOLDER = "cycles"
 RECORD_FILE = "record.md"
 ACTIVITY_FILE = "activity.log"
+# 훅(.claude/hooks/cycle-activity.py)의 ROTATED_LOG_COUNT와 같다. activity.log.1이 가장 새것이고 .3이 가장 오래된 것이다.
+ROTATED_ACTIVITY_COUNT = 3
 SESSION_FILE = "session"
 BRIEF_FILE = "brief.md"
 
@@ -285,6 +287,48 @@ def read_activity(cycle_path) -> List[dict]:
     return decode_activity_lines(raw)
 
 
+def rotated_activity_path(cycle_path, number: int) -> Path:
+    return Path(cycle_path) / f"{ACTIVITY_FILE}.{number}"
+
+
+def rotated_activity_signature(cycle_path) -> tuple:
+    """돌린 파일 `.1`~`.3`의 `(st_ino, st_size, st_mtime_ns)`을 차례로 담은 튜플. 없는 파일은 None.
+
+    돌린 파일의 내용이 바뀌었는지 알아보는 데 쓴다. 파일을 읽지는 않는다.
+    """
+    signature = []
+    for number in range(1, ROTATED_ACTIVITY_COUNT + 1):
+        try:
+            file_stat = rotated_activity_path(cycle_path, number).stat()
+        except FileNotFoundError:
+            signature.append(None)
+            continue
+        signature.append((file_stat.st_ino, file_stat.st_size, file_stat.st_mtime_ns))
+    return tuple(signature)
+
+
+def read_rotated_activity(cycle_path) -> Tuple[List[dict], bool]:
+    """돌린 파일의 항목을 오래된 것부터(`.3`, `.2`, `.1` 순서) 이어 돌려준다. 함께 `.3`이 있었는지 돌려준다.
+
+    새것부터 읽으므로 훅이 그 사이에 파일을 돌려도 같은 줄을 두 번 읽을 뿐 빠뜨리지 않는다.
+    읽는 도중 없어진 파일은 건너뛴다.
+
+    예외: 있는 파일을 읽지 못하면(폴더임, 권한 없음 등) `OSError`.
+    """
+    entries_by_number = {}
+    for number in range(1, ROTATED_ACTIVITY_COUNT + 1):
+        try:
+            with open(rotated_activity_path(cycle_path, number), "rb") as file:
+                raw = file.read()
+        except FileNotFoundError:
+            continue
+        entries_by_number[number] = decode_activity_lines(raw)
+    entries = []
+    for number in range(ROTATED_ACTIVITY_COUNT, 0, -1):
+        entries.extend(entries_by_number.get(number, []))
+    return entries, ROTATED_ACTIVITY_COUNT in entries_by_number
+
+
 def find_running_agents(entries: List[dict]) -> List[dict]:
     """`agent_start`가 있고 같은 `agent_id`의 `agent_stop`이 아직 없는 항목. 시작한 순서대로."""
     running_by_id = {}
@@ -366,6 +410,97 @@ def find_session_state(
     if event == EVENT_TURN_ERROR:
         return SESSION_API_ERROR, last_entry
     return SESSION_WORKING, last_entry
+
+
+def is_agent_disconnected(
+    last_entry: dict,
+    session_end_times: Dict[str, List[datetime.datetime]],
+    is_finished: bool,
+    is_claude_running: Callable[[int], bool],
+) -> bool:
+    """에이전트의 마지막 기록으로 보아 그 에이전트가 끊겼으면 True.
+
+    끝난 사이클이거나, 그 기록 뒤(같은 시각 포함)에 같은 `session_id`의 `session_end`가 있거나, `pid`가 양의 정수가
+    아니거나, `pid`의 프로세스가 살아 있는 Claude Code가 아니면 끊긴 것이다. 세션 상태 판단(`find_session_state`)과
+    같은 규칙을 사이클의 마지막 기록 대신 에이전트의 마지막 기록에 적용한다. 끝난 사이클이면 `is_claude_running`을
+    부르지 않는다.
+    """
+    if is_finished:
+        return True
+    last_time = datetime.datetime.fromisoformat(last_entry["time"])
+    ends_of_session = session_end_times.get(last_entry.get("session_id"), [])
+    if any(end_time >= last_time for end_time in ends_of_session):
+        return True
+    pid = last_entry.get("pid")
+    if not is_valid_pid(pid):
+        return True
+    return not is_claude_running(pid)
+
+
+def sum_union_seconds(intervals: List[Tuple[datetime.datetime, datetime.datetime]]) -> int:
+    """구간들의 합집합 길이(초, 정수). 끝이 시작보다 이른 구간은 길이 0으로 본다."""
+    valid_intervals = sorted((start, max(start, end)) for start, end in intervals)
+    total_seconds = 0.0
+    union_end = None
+    for start, end in valid_intervals:
+        if union_end is None or start > union_end:
+            total_seconds += (end - start).total_seconds()
+            union_end = end
+        elif end > union_end:
+            total_seconds += (end - union_end).total_seconds()
+            union_end = end
+    return int(total_seconds)
+
+
+def measure_work_seconds(
+    entries: List[dict],
+    may_have_lost_records: bool,
+    is_finished: bool,
+    now: datetime.datetime,
+    is_claude_running: Callable[[int], bool],
+) -> Optional[int]:
+    """설계·실행 에이전트(`agent_id`가 있는 기록)가 일한 시간을 초로 돌려준다. 계산할 수 없으면 None.
+
+    `entries`는 `activity.log.3`, `.2`, `.1`, `activity.log` 순서로 이은 항목이다. 에이전트마다 `agent_start`부터
+    `agent_stop`까지를 구간으로 보고 모든 에이전트 구간의 합집합 길이를 더한다. 돌릴 때 옮겨 적은 `agent_start`와 중복해
+    읽은 줄은 길이에 영향을 주지 않는다. 끝까지 열린 구간은 끊긴 에이전트(`is_agent_disconnected`)이면 그 에이전트의
+    마지막 기록 시각까지, 아니면 `max(now, 마지막 기록 시각)`까지 센다.
+
+    `agent_start`가 없는 `agent_id`의 기록(`agent_type` 없이 `agent_stop`만 남기는 Claude Code 내부 에이전트 등)은
+    세지 않고 건너뛴다. None인 경우: `may_have_lost_records`가 참이다.
+    """
+    if may_have_lost_records:
+        return None
+    started_agent_ids = set()
+    intervals = []
+    open_starts = {}
+    last_entry_by_agent = {}
+    session_end_times = {}
+    for entry in entries:
+        agent_id = entry.get("agent_id")
+        event = entry.get("event")
+        entry_time = datetime.datetime.fromisoformat(entry["time"])
+        if not isinstance(agent_id, str) or not agent_id:
+            if event == EVENT_SESSION_END:
+                session_end_times.setdefault(entry.get("session_id"), []).append(entry_time)
+            continue
+        if event == EVENT_AGENT_START:
+            started_agent_ids.add(agent_id)
+            open_starts.setdefault(agent_id, entry_time)
+        elif agent_id not in started_agent_ids:
+            continue
+        elif event == EVENT_AGENT_STOP and agent_id in open_starts:
+            intervals.append((open_starts.pop(agent_id), entry_time))
+        last_entry = last_entry_by_agent.get(agent_id)
+        if last_entry is None or entry_time >= datetime.datetime.fromisoformat(last_entry["time"]):
+            last_entry_by_agent[agent_id] = entry
+    for agent_id, start in open_starts.items():
+        last_entry = last_entry_by_agent[agent_id]
+        end = datetime.datetime.fromisoformat(last_entry["time"])
+        if not is_agent_disconnected(last_entry, session_end_times, is_finished, is_claude_running):
+            end = max(now, end)
+        intervals.append((start, end))
+    return sum_union_seconds(intervals)
 
 
 def read_session_id(cycle_path) -> Optional[str]:

@@ -227,6 +227,45 @@ class WebRoutesTest(WebTestCase):
         self.assertEqual(support.collect_file_states(self.harnesses_root), before)
 
 
+class WebWorkSecondsTest(WebTestCase):
+    def setUp(self):
+        super().setUp()
+        start = datetime.datetime(2026, 12, 2, 9, 0, 0)
+        support.make_cycle(
+            self.harness,
+            "measured",
+            position={"상태": "완료"},
+            activity=[
+                support.activity_entry(start, "agent_start", agent="design-agent", agent_id="d1"),
+                support.activity_entry(start + timedelta(minutes=15), "agent_stop", agent="design-agent", agent_id="d1"),
+            ],
+        )
+        self.port = self.start_web()
+
+    def find_measured_work_seconds(self, cycles: list) -> int:
+        return next(cycle for cycle in cycles if cycle["name"] == "measured")["work_seconds"]
+
+    def read_work_seconds(self) -> dict:
+        """API 네 경로의 `measured` 사이클 `work_seconds`."""
+        _, status = self.http_get_json(self.port, "/api/status?all=1")
+        _, harness = self.http_get_json(self.port, "/api/harness?harness=" + quote("펭귄"))
+        _, detail = self.http_get_json(self.port, "/api/cycle?harness=" + quote("펭귄") + "&cycle=measured")
+        return {
+            "status": self.find_measured_work_seconds(status["harnesses"][0]["cycles"]),
+            "harness": self.find_measured_work_seconds(harness["cycles"]),
+            "cycle": detail["work_seconds"],
+        }
+
+    def test_local_source_returns_work_seconds(self):
+        self.assertEqual(self.read_work_seconds(), {"status": 900, "harness": 900, "cycle": 900})
+
+    def test_daemon_source_returns_same_work_seconds(self):
+        local_values = self.read_work_seconds()
+        self.start_daemon()
+        self.assertEqual(self.http_get_json(self.port, "/api/status")[1]["source"], "daemon")
+        self.assertEqual(self.read_work_seconds(), local_values)
+
+
 class WebDetailApiTest(WebTestCase):
     def setUp(self):
         super().setUp()
@@ -538,6 +577,39 @@ class DashboardFileTest(unittest.TestCase):
         script = self.script_text()
         self.assertIn("card-toggle", script)
         self.assertIn('toggle.setAttribute("aria-expanded"', script)
+
+    def function_text(self, name: str) -> str:
+        return re.search(rf"function {name}\(.*?\n  \}}\n", self.script_text(), re.S).group(0)
+
+    def test_work_time_column_in_three_tables_and_detail_card(self):
+        script = self.script_text()
+        self.assertIn('const WORK_HEADER = "작업 시간"', script)
+        self.assertIn("cycle.work_seconds", self.function_text("workCell"))
+        self.assertIn("workCell(cycle)", self.function_text("inProgressCells"))
+        self.assertIn("workCell(cycle)", self.function_text("finishedCells"))
+        self.assertIn("workCell(cycle)", self.function_text("cycleTableCells"))
+        self.assertIn('["작업 시간", formatDuration(detail.work_seconds)]', script)
+        self.assertIn('"시작", DURATION_HEADER, WORK_HEADER]', script)
+        self.assertIn('["시작", "끝", DURATION_HEADER, WORK_HEADER, "사이클", "결과"]', script)
+
+    def test_cycles_table_header_has_work_time_after_start_without_duration(self):
+        header_row = re.search(r"<thead>\s*<tr>(.*?)</tr>", self.dashboard, re.S).group(1)
+        self.assertIn('<th>시작</th><th class="col-duration">작업 시간</th><th>상태</th>', header_row)
+        self.assertNotIn("걸린 시간", header_row)
+
+    def test_work_time_cells_share_duration_class_and_animation(self):
+        script = self.script_text()
+        self.assertIn("WORK_HEADER", self.function_text("makeTable"))
+        self.assertIn("DURATION_COLUMN_CLASS", self.function_text("makeSecondsCell"))
+        self.assertIn("duration-working", self.function_text("makeSecondsCell"))
+        self.assertIn("makeSecondsCell(cycle.work_seconds, cycle)", script)
+
+    def test_column_count_constants_match_tables(self):
+        script = self.script_text()
+        self.assertIn("const CYCLES_COLUMN_COUNT = 10;", script)
+        self.assertIn("const CYCLES_STATE_COLUMN = 4;", script)
+        self.assertIn("const IN_PROGRESS_COLUMN_COUNT = 10;", script)
+        self.assertIn("const FINISHED_COLUMN_COUNT = 6;", script)
 
 
 if __name__ == "__main__":

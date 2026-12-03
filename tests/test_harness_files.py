@@ -461,5 +461,269 @@ class SessionStateTest(support.MonitorTestCase):
                 self.assert_state([entry], "알 수 없음")
 
 
+class RotatedActivityTest(HarnessFilesTestCase):
+    def make_cycle_with_rotated(self, rotated_activity, activity=None):
+        harness = support.make_harness(self.root, name="펭귄")
+        return support.make_cycle(harness, "coupon", activity=activity, rotated_activity=rotated_activity)
+
+    def test_reads_oldest_first_and_reports_third_file(self):
+        cycle = self.make_cycle_with_rotated(
+            {
+                1: [support.activity_entry(NOW, "tool", tool="Bash", target="first")],
+                2: [support.activity_entry(NOW, "tool", tool="Bash", target="second")],
+                3: [support.activity_entry(NOW, "tool", tool="Bash", target="third")],
+            }
+        )
+        entries, has_third_file = harness_files.read_rotated_activity(cycle)
+        self.assertEqual([entry["target"] for entry in entries], ["third", "second", "first"])
+        self.assertTrue(has_third_file)
+
+    def test_without_third_file(self):
+        cycle = self.make_cycle_with_rotated({1: [support.activity_entry(NOW, "turn_end")]})
+        entries, has_third_file = harness_files.read_rotated_activity(cycle)
+        self.assertEqual(len(entries), 1)
+        self.assertFalse(has_third_file)
+
+    def test_no_rotated_files(self):
+        cycle = self.make_cycle_with_rotated(None, activity=[])
+        self.assertEqual(harness_files.read_rotated_activity(cycle), ([], False))
+
+    def test_unreadable_file_raises(self):
+        cycle = self.make_cycle_with_rotated(None)
+        (cycle / "activity.log.1").mkdir()
+        with self.assertRaises(OSError):
+            harness_files.read_rotated_activity(cycle)
+
+    def test_signature_has_one_slot_per_file(self):
+        cycle = self.make_cycle_with_rotated({2: [support.activity_entry(NOW, "turn_end")]})
+        signature = harness_files.rotated_activity_signature(cycle)
+        self.assertEqual(len(signature), 3)
+        self.assertIsNone(signature[0])
+        self.assertIsNone(signature[2])
+        self.assertEqual(len(signature[1]), 3)
+
+    def test_signature_changes_when_file_is_replaced(self):
+        cycle = self.make_cycle_with_rotated({1: [support.activity_entry(NOW, "turn_end")]})
+        before = harness_files.rotated_activity_signature(cycle)
+        replacement = cycle / "replacement"
+        support.write_activity_file(replacement, [support.activity_entry(NOW, "turn_end")] * 2)
+        replacement.rename(cycle / "activity.log.1")
+        self.assertNotEqual(harness_files.rotated_activity_signature(cycle), before)
+
+    def test_signature_is_stable_without_changes(self):
+        cycle = self.make_cycle_with_rotated({1: [support.activity_entry(NOW, "turn_end")]})
+        self.assertEqual(
+            harness_files.rotated_activity_signature(cycle), harness_files.rotated_activity_signature(cycle)
+        )
+
+
+class MeasureWorkSecondsTest(unittest.TestCase):
+    START = datetime.datetime(2026, 12, 3, 2, 0, 0)
+    LIVING_PID = 4242
+
+    def at(self, minutes: int) -> datetime.datetime:
+        return self.START + datetime.timedelta(minutes=minutes)
+
+    def agent_entry(self, minutes, event, agent_id="a1", **fields):
+        fields.setdefault("pid", self.LIVING_PID)
+        return support.activity_entry(self.at(minutes), event, agent="design-agent", agent_id=agent_id, **fields)
+
+    def measure(
+        self,
+        entries,
+        now_minutes=60,
+        is_finished=False,
+        may_have_lost_records=False,
+        is_claude_running=None,
+    ):
+        return harness_files.measure_work_seconds(
+            entries,
+            may_have_lost_records,
+            is_finished,
+            self.at(now_minutes),
+            is_claude_running or (lambda pid: pid == self.LIVING_PID),
+        )
+
+    def test_no_entries_is_zero(self):
+        self.assertEqual(self.measure([]), 0)
+
+    def test_only_developer_entries_is_zero(self):
+        entries = [support.activity_entry(self.at(0), "tool", tool="Bash", pid=self.LIVING_PID)]
+        self.assertEqual(self.measure(entries), 0)
+
+    def test_single_agent(self):
+        entries = [self.agent_entry(1, "agent_start"), self.agent_entry(6, "agent_stop")]
+        self.assertEqual(self.measure(entries), 300)
+
+    def test_overlapping_agents_count_union(self):
+        entries = [
+            self.agent_entry(0, "agent_start", "a1"),
+            self.agent_entry(5, "agent_start", "b2"),
+            self.agent_entry(10, "agent_stop", "a1"),
+            self.agent_entry(20, "agent_stop", "b2"),
+        ]
+        self.assertEqual(self.measure(entries), 20 * 60)
+
+    def test_separate_intervals_are_summed(self):
+        entries = [
+            self.agent_entry(0, "agent_start", "a1"),
+            self.agent_entry(5, "agent_stop", "a1"),
+            self.agent_entry(10, "agent_start", "b2"),
+            self.agent_entry(12, "agent_stop", "b2"),
+        ]
+        self.assertEqual(self.measure(entries), 7 * 60)
+
+    def test_restarted_agent_counts_both_intervals(self):
+        entries = [
+            self.agent_entry(0, "agent_start"),
+            self.agent_entry(5, "agent_stop"),
+            self.agent_entry(10, "agent_start"),
+            self.agent_entry(13, "agent_stop"),
+        ]
+        self.assertEqual(self.measure(entries), 8 * 60)
+
+    def test_copied_agent_start_counts_once(self):
+        entries = [
+            self.agent_entry(0, "agent_start"),
+            self.agent_entry(3, "tool", tool="Read"),
+            self.agent_entry(0, "agent_start"),
+            self.agent_entry(10, "agent_stop"),
+        ]
+        self.assertEqual(self.measure(entries), 600)
+
+    def test_copied_agent_start_after_later_records_keeps_last_record_time(self):
+        entries = [
+            self.agent_entry(0, "agent_start"),
+            self.agent_entry(8, "tool", tool="Read", pid=999),
+            self.agent_entry(0, "agent_start", pid=999),
+        ]
+        self.assertEqual(self.measure(entries, now_minutes=60, is_claude_running=lambda pid: False), 8 * 60)
+
+    def test_repeated_file_content_equals_single_read(self):
+        entries = [
+            self.agent_entry(0, "agent_start", "a1"),
+            self.agent_entry(4, "agent_stop", "a1"),
+            self.agent_entry(5, "agent_start", "b2"),
+            self.agent_entry(9, "agent_stop", "b2"),
+        ]
+        self.assertEqual(self.measure(entries + entries), self.measure(entries))
+
+    def test_open_agent_with_living_pid_counts_until_now(self):
+        entries = [self.agent_entry(0, "agent_start")]
+        self.assertEqual(self.measure(entries, now_minutes=30), 30 * 60)
+
+    def test_open_agent_counts_until_now_even_if_last_entry_is_turn_end(self):
+        entries = [self.agent_entry(0, "agent_start"), support.activity_entry(self.at(5), "turn_end", pid=self.LIVING_PID)]
+        self.assertEqual(self.measure(entries, now_minutes=30), 30 * 60)
+
+    def test_open_agent_with_dead_pid_counts_until_last_agent_entry(self):
+        entries = [
+            self.agent_entry(0, "agent_start", pid=999),
+            self.agent_entry(7, "tool", pid=999, tool="Read"),
+        ]
+        self.assertEqual(self.measure(entries, is_claude_running=lambda pid: False), 7 * 60)
+
+    def test_open_agent_after_session_end_counts_until_last_agent_entry(self):
+        entries = [
+            self.agent_entry(0, "agent_start"),
+            self.agent_entry(7, "tool", tool="Read"),
+            support.activity_entry(self.at(8), "session_end", pid=self.LIVING_PID),
+        ]
+        self.assertEqual(self.measure(entries), 7 * 60)
+
+    def test_session_end_at_same_time_counts_as_ended(self):
+        entries = [
+            self.agent_entry(0, "agent_start"),
+            support.activity_entry(self.at(7), "session_end", pid=self.LIVING_PID),
+            self.agent_entry(7, "tool", tool="Read"),
+        ]
+        self.assertEqual(self.measure(entries), 7 * 60)
+
+    def test_session_end_of_other_session_is_ignored(self):
+        entries = [
+            self.agent_entry(0, "agent_start"),
+            support.activity_entry(self.at(8), "session_end", pid=self.LIVING_PID, session_id="other"),
+        ]
+        self.assertEqual(self.measure(entries, now_minutes=30), 30 * 60)
+
+    def test_open_agent_without_pid_counts_until_last_agent_entry(self):
+        entries = [support.activity_entry(self.at(0), "agent_start", agent_id="a1", agent="design-agent")]
+        entries.append(support.activity_entry(self.at(4), "tool", agent_id="a1", agent="design-agent", tool="Read"))
+        self.assertEqual(self.measure(entries), 4 * 60)
+
+    def test_dead_agent_session_is_judged_by_agent_entry_not_cycle_last_entry(self):
+        entries = [
+            self.agent_entry(0, "agent_start", pid=999),
+            self.agent_entry(6, "tool", pid=999, tool="Read"),
+            support.activity_entry(self.at(20), "session_start", pid=self.LIVING_PID, session_id="resumed"),
+        ]
+        self.assertEqual(self.measure(entries, is_claude_running=lambda pid: pid == self.LIVING_PID), 6 * 60)
+
+    def test_finished_cycle_counts_until_last_agent_entry_without_checking_process(self):
+        checked_pids = []
+
+        def record_check(pid):
+            checked_pids.append(pid)
+            return True
+
+        entries = [self.agent_entry(0, "agent_start"), self.agent_entry(9, "tool", tool="Read")]
+        self.assertEqual(self.measure(entries, is_finished=True, is_claude_running=record_check), 9 * 60)
+        self.assertEqual(checked_pids, [])
+
+    def test_stop_without_start_is_skipped(self):
+        entries = [
+            self.agent_entry(0, "agent_start", "a1"),
+            self.agent_entry(5, "agent_stop", "internal"),
+            self.agent_entry(10, "agent_stop", "a1"),
+        ]
+        self.assertEqual(self.measure(entries), 600)
+        self.assertEqual(self.measure([self.agent_entry(5, "agent_stop")]), 0)
+
+    def test_tool_entry_without_start_is_skipped(self):
+        entries = [
+            self.agent_entry(1, "tool", "internal", tool="Read"),
+            self.agent_entry(2, "agent_start", "a1"),
+            self.agent_entry(7, "agent_stop", "a1"),
+        ]
+        self.assertEqual(self.measure(entries), 300)
+
+    def test_record_before_start_of_same_agent_is_skipped(self):
+        entries = [self.agent_entry(1, "tool", tool="Read"), self.agent_entry(2, "agent_start")]
+        self.assertEqual(self.measure(entries, now_minutes=10), 8 * 60)
+
+    def test_internal_agent_stops_around_design_agent_interval(self):
+        def internal_stop(minutes, agent_id):
+            return support.activity_entry(
+                self.at(minutes), "agent_stop", agent="개발자", agent_id=agent_id, pid=self.LIVING_PID, report="보고"
+            )
+
+        entries = [
+            internal_stop(-3, "i1"),
+            self.agent_entry(0, "agent_start", "d1"),
+            internal_stop(4, "i2"),
+            self.agent_entry(6, "tool", "d1", tool="Read"),
+            internal_stop(8, "i3"),
+            self.agent_entry(12, "agent_stop", "d1"),
+            internal_stop(15, "i4"),
+        ]
+        self.assertEqual(self.measure(entries), 12 * 60)
+
+    def test_may_have_lost_records_is_none(self):
+        entries = [self.agent_entry(0, "agent_start"), self.agent_entry(5, "agent_stop")]
+        self.assertIsNone(self.measure(entries, may_have_lost_records=True))
+
+    def test_interval_ending_before_start_counts_zero(self):
+        entries = [self.agent_entry(10, "agent_start"), self.agent_entry(5, "agent_stop")]
+        self.assertEqual(self.measure(entries), 0)
+
+    def test_stop_without_open_interval_is_skipped(self):
+        entries = [
+            self.agent_entry(0, "agent_start"),
+            self.agent_entry(5, "agent_stop"),
+            self.agent_entry(6, "agent_stop"),
+        ]
+        self.assertEqual(self.measure(entries), 300)
+
+
 if __name__ == "__main__":
     unittest.main()

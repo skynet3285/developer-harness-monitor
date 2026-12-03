@@ -111,6 +111,40 @@ class LifecycleTest(DaemonTestCase):
         self.assertIn("실행 중이 아님", completed.stdout)
 
 
+class WorkSecondsApiTest(support.MonitorTestCase):
+    def setUp(self):
+        super().setUp()
+        self.harness = support.make_harness(self.harnesses_root, name="펭귄")
+        start = datetime.datetime(2026, 12, 2, 9, 0, 0)
+        support.make_cycle(
+            self.harness,
+            "measured",
+            position={"상태": "완료"},
+            activity=[
+                support.activity_entry(start, "agent_start", agent="design-agent", agent_id="d1"),
+                support.activity_entry(start + timedelta(minutes=15), "agent_stop", agent="design-agent", agent_id="d1"),
+            ],
+        )
+        self.assert_succeeded(self.run_cli("add", str(self.harness)))
+        self.port = self.start_daemon()
+
+    def find_measured(self, cycles: list) -> dict:
+        return next(cycle for cycle in cycles if cycle["name"] == "measured")
+
+    def test_all_paths_return_work_seconds(self):
+        _, status = self.http_get_json(self.port, "/api/status?all=1")
+        _, harness = self.http_get_json(self.port, "/api/harness?harness=" + quote("펭귄"))
+        _, detail = self.http_get_json(self.port, "/api/cycle?harness=" + quote("펭귄") + "&cycle=measured")
+        self.assertEqual(self.find_measured(status["harnesses"][0]["cycles"])["work_seconds"], 900)
+        self.assertEqual(self.find_measured(harness["cycles"])["work_seconds"], 900)
+        self.assertEqual(detail["work_seconds"], 900)
+
+    def test_in_progress_status_has_work_seconds_key(self):
+        support.make_cycle(self.harness, "running", activity=[])
+        _, status = self.http_get_json(self.port, "/api/status")
+        self.assertEqual(status["harnesses"][0]["cycles"][0]["work_seconds"], 0)
+
+
 class ApiTest(DaemonTestCase):
     def setUp(self):
         super().setUp()

@@ -39,9 +39,9 @@ COLUMN_GAP = "  "
 ELLIPSIS = "…"
 EMPTY_CELL = "-"
 IDLE_STATE = "쉬는 중"
-PS_HEADERS = ["하네스", "사이클", "시작", "상태", "세션", "위치", "에이전트", "마지막 활동", "지금 하는 일"]
+PS_HEADERS = ["하네스", "사이클", "시작", "작업 시간", "상태", "세션", "위치", "에이전트", "마지막 활동", "지금 하는 일"]
 LIST_HEADERS = ["하네스", "경로", "진행 중인 사이클"]
-TIMELINE_HEADERS = ["시작", "끝", "걸린 시간", "사이클", "상태", "위치", "세션", "지금 하는 일"]
+TIMELINE_HEADERS = ["시작", "끝", "걸린 시간", "작업 시간", "사이클", "상태", "위치", "세션", "지금 하는 일"]
 START_COLUMN_WIDTH = len("YYYY-MM-DD HH:MM")
 UNKNOWN_DATE_LINE = "시작 시각 없음"
 DETAIL_SEPARATOR = " · "
@@ -294,6 +294,7 @@ def make_cycle_row(label: str, cycle: dict, now: datetime.datetime) -> List[str]
         label,
         cycle["name"],
         format_moment(cycle["started_at"]),
+        format_duration(cycle.get("work_seconds")),
         describe_cycle_state(cycle),
         cycle["session"]["state"],
         describe_position_with_warning(cycle),
@@ -355,6 +356,7 @@ def make_timeline_row(cycle: dict) -> List[str]:
         format_moment(cycle["started_at"]),
         format_moment(cycle["ended_at"]),
         format_duration(cycle["duration_seconds"]),
+        format_duration(cycle.get("work_seconds")),
         cycle["name"],
         describe_cycle_state(cycle),
         position,
@@ -559,6 +561,7 @@ def print_cycle_detail(detail: dict, daemon_port: Optional[int]) -> None:
     print(f"시작: {format_moment(detail['started_at'])}")
     print(f"끝: {format_moment(detail['ended_at'])}")
     print(f"걸린 시간: {format_duration(detail['duration_seconds'])}")
+    print(f"작업 시간: {format_duration(detail.get('work_seconds'))}")
     print(f"위치: {describe_position(detail)}")
     print(f"피드백: {describe_feedback_counts(detail['feedback'])}")
     print(f"상태: {detail['state']}")

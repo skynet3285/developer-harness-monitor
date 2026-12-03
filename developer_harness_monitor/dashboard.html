@@ -319,7 +319,7 @@
     <table>
       <thead>
         <tr>
-          <th>하네스</th><th>사이클</th><th>시작</th><th>상태</th><th>세션</th><th>위치</th>
+          <th>하네스</th><th>사이클</th><th>시작</th><th class="col-duration">작업 시간</th><th>상태</th><th>세션</th><th>위치</th>
           <th>에이전트</th><th>마지막 활동</th><th>지금 하는 일</th>
         </tr>
       </thead>
@@ -404,6 +404,7 @@
   const CYCLE_STATE_STOPPED = "중지";
   const CYCLE_ERROR_BADGE_TEXT = "오류";
   const DURATION_HEADER = "걸린 시간";
+  const WORK_HEADER = "작업 시간";
   const DURATION_COLUMN_CLASS = "col-duration";
   const ATTENTION_KIND_LABELS = {
     crashed: "비정상 종료",
@@ -418,10 +419,11 @@
   const VIEW_HARNESSES = "harnesses";
   const VIEW_CYCLES = "cycles";
   const VIEW_CYCLE = "cycle";
-  const CYCLES_COLUMN_COUNT = 9;
-  const CYCLES_STATE_COLUMN = 3;
-  const IN_PROGRESS_COLUMN_COUNT = 9;
-  const FINISHED_COLUMN_COUNT = 5;
+  const CYCLES_COLUMN_COUNT = 10;
+  const CYCLES_STATE_COLUMN = 4;
+  const IN_PROGRESS_COLUMN_COUNT = 10;
+  const FINISHED_COLUMN_COUNT = 6;
+  const FINISHED_HEADERS = ["시작", "끝", DURATION_HEADER, WORK_HEADER, "사이클", "결과"];
   const FEEDBACK_LIMIT_PER_ROUND = 5;
   const FIRST_ROUND = "1";
   const ALL_YEARS_LABEL = "전체";
@@ -701,12 +703,20 @@
     return { badge: sessionBadge(cycle), subtext: describeSessionEvidence(cycle.session), className: "session" };
   }
 
-  // 세션이 일하는 중인 진행 중 사이클의 걸린 시간 글자는 회색이 흐르며 본래 색으로 바뀐다.
-  function durationCell(cycle) {
-    const cell = { text: formatDuration(cycle.duration_seconds), className: DURATION_COLUMN_CLASS };
+  // 세션이 일하는 중인 진행 중 사이클의 걸린 시간과 작업 시간 글자는 회색이 흐르며 본래 색으로 바뀐다.
+  function makeSecondsCell(seconds, cycle) {
+    const cell = { text: formatDuration(seconds), className: DURATION_COLUMN_CLASS };
     const isWorking = !cycle.is_finished && cycle.session.state === SESSION_WORKING;
     if (isWorking) cell.lineClassName = "duration-working";
     return cell;
+  }
+
+  function durationCell(cycle) {
+    return makeSecondsCell(cycle.duration_seconds, cycle);
+  }
+
+  function workCell(cycle) {
+    return makeSecondsCell(cycle.work_seconds, cycle);
   }
 
   // 3초 갱신으로 다시 그려도 애니메이션이 이어지도록, 시계 기준으로 시작 위치를 맞춘다.
@@ -795,7 +805,7 @@
     const headerRow = document.createElement("tr");
     headers.forEach((header) => {
       const cell = document.createElement("th");
-      if (header === DURATION_HEADER) cell.className = DURATION_COLUMN_CLASS;
+      if (header === DURATION_HEADER || header === WORK_HEADER) cell.className = DURATION_COLUMN_CLASS;
       cell.textContent = header;
       headerRow.appendChild(cell);
     });
@@ -832,6 +842,7 @@
       harness.label,
       { text: cycle.name, href: cycleLinkHref(harness, cycle) },
       formatMoment(cycle.started_at),
+      workCell(cycle),
       cycleStateCell(cycle),
       sessionCell(cycle),
       describePositionWithWarning(cycle),
@@ -935,6 +946,7 @@
       describeCurrentActionSummary(cycle),
       formatMoment(cycle.started_at),
       durationCell(cycle),
+      workCell(cycle),
     ];
   }
 
@@ -943,6 +955,7 @@
       formatMoment(cycle.started_at),
       formatMoment(cycle.ended_at),
       durationCell(cycle),
+      workCell(cycle),
       { text: cycle.name, href: cycleLinkHref(harness, cycle) },
       cycleStateCell(cycle),
     ];
@@ -958,7 +971,7 @@
       }
       return cycleRows;
     });
-    const headers = ["사이클", "상태", "위치", "세션", "에이전트", "마지막 활동", "지금 하는 일", "시작", "걸린 시간"];
+    const headers = ["사이클", "상태", "위치", "세션", "에이전트", "마지막 활동", "지금 하는 일", "시작", DURATION_HEADER, WORK_HEADER];
     return [makeElement("h3", "진행 중"), makeTable(headers, rows)];
   }
 
@@ -991,12 +1004,12 @@
   function makeFinishedSection(harness, cycles) {
     const title = makeElement("h3", "끝난 사이클");
     if (cycles.length <= FINISHED_SCROLL_CYCLE_LIMIT) {
-      const plainTable = makeTable(["시작", "끝", "걸린 시간", "사이클", "결과"], makeFinishedRows(harness, cycles));
+      const plainTable = makeTable(FINISHED_HEADERS, makeFinishedRows(harness, cycles));
       return { nodes: [title, plainTable], restoreScroll: () => {} };
     }
     const state = obtainFinishedTableState(harness.path);
     state.loadedCount = Math.min(state.loadedCount, cycles.length);
-    const scrollBox = makeTable(["시작", "끝", "걸린 시간", "사이클", "결과"], makeFinishedRows(harness, cycles.slice(0, state.loadedCount)));
+    const scrollBox = makeTable(FINISHED_HEADERS, makeFinishedRows(harness, cycles.slice(0, state.loadedCount)));
     scrollBox.classList.add("finished-scroll");
     const rowsBody = scrollBox.querySelector("tbody");
     const tableHead = scrollBox.querySelector("thead");
@@ -1172,6 +1185,7 @@
       ["시작", formatMoment(detail.started_at)],
       ["끝", formatMoment(detail.ended_at)],
       ["걸린 시간", formatDuration(detail.duration_seconds)],
+      ["작업 시간", formatDuration(detail.work_seconds)],
       ["위치", describePosition(detail)],
       ["피드백", describeFeedbackCounts(detail.feedback)],
       ["상태", makeBadge(stateBadge.text, stateBadge.tone)],

@@ -4,10 +4,11 @@ import shutil
 import tempfile
 import unittest
 from datetime import timedelta
+from unittest import mock
 from pathlib import Path
 
 import support
-from developer_harness_monitor import snapshot
+from developer_harness_monitor import harness_files, snapshot
 
 NOW = datetime.datetime(2026, 12, 3, 2, 0, 0)
 CLAUDE_PID = 4242
@@ -504,6 +505,147 @@ class MakeLabelsTest(unittest.TestCase):
                 snapshot.find_harness_paths(fixture.paths, "개발자 펭귄 (penguin-b)"), [str(fixture.penguin_b)]
             )
             self.assertEqual(snapshot.find_harness_paths(fixture.paths, "곰"), [str(fixture.bear)])
+
+
+class WorkSecondsTest(SnapshotTestCase):
+    def setUp(self):
+        super().setUp()
+        snapshot.rotated_activity_cache.clear()
+
+    def agent_pair(self, start_minutes: int, stop_minutes: int, agent_id: str = "a1") -> list:
+        return [
+            self.agent_entry("agent_start", start_minutes, agent_id),
+            self.agent_entry("agent_stop", stop_minutes, agent_id),
+        ]
+
+    def agent_entry(self, event: str, minutes: int, agent_id: str = "a1") -> dict:
+        moment = NOW - timedelta(hours=1) + timedelta(minutes=minutes)
+        return support.activity_entry(moment, event, agent="design-agent", agent_id=agent_id, pid=CLAUDE_PID)
+
+    def make_finished_cycle(self, **cycle_options):
+        return support.make_cycle(self.harness, "coupon", position={"상태": "완료"}, **cycle_options)
+
+    def test_agent_started_in_rotated_file_and_stopped_in_log(self):
+        cycle = self.make_finished_cycle(
+            activity=[self.agent_entry("agent_stop", 20)],
+            rotated_activity={2: [self.agent_entry("agent_start", 5)]},
+        )
+        self.assertEqual(self.build_cycle(cycle)["work_seconds"], 15 * 60)
+
+    def test_only_first_rotated_file_exists(self):
+        cycle = self.make_finished_cycle(rotated_activity={1: self.agent_pair(0, 10)})
+        self.assertEqual(self.build_cycle(cycle)["work_seconds"], 600)
+
+    def test_without_any_activity_file_is_zero(self):
+        cycle = self.make_finished_cycle()
+        self.assertEqual(self.build_cycle(cycle)["work_seconds"], 0)
+
+    def test_third_rotated_file_makes_it_null(self):
+        cycle = self.make_finished_cycle(activity=[], rotated_activity={3: self.agent_pair(0, 10)})
+        built = self.build_cycle(cycle)
+        self.assertIsNone(built["work_seconds"])
+        self.assertIsNone(built["error"])
+
+    def test_unreadable_rotated_file_makes_it_null_without_error(self):
+        cycle = self.make_finished_cycle(activity=self.agent_pair(0, 10))
+        (cycle / "activity.log.1").mkdir()
+        built = self.build_cycle(cycle)
+        self.assertIsNone(built["work_seconds"])
+        self.assertIsNone(built["error"])
+
+    def test_unreadable_cycle_is_null(self):
+        cycle = self.make_finished_cycle()
+        (cycle / "activity.log").mkdir()
+        built = self.build_cycle(cycle)
+        self.assertIsNotNone(built["error"])
+        self.assertIsNone(built["work_seconds"])
+        self.assertIn("work_seconds", built)
+
+    def test_duration_seconds_is_not_changed(self):
+        cycle = self.make_finished_cycle(activity=self.agent_pair(0, 10))
+        built = self.build_cycle(cycle)
+        self.assertEqual(built["work_seconds"], 600)
+        self.assertNotEqual(built["duration_seconds"], built["work_seconds"])
+
+
+class RotatedActivityCacheTest(SnapshotTestCase):
+    def setUp(self):
+        super().setUp()
+        snapshot.rotated_activity_cache.clear()
+
+    def agent_entry(self, event: str, minutes: int, agent_id: str = "a1") -> dict:
+        moment = NOW - timedelta(hours=1) + timedelta(minutes=minutes)
+        return support.activity_entry(moment, event, agent="design-agent", agent_id=agent_id, pid=CLAUDE_PID)
+
+    def build_counting_reads(self, cycle) -> tuple:
+        """사이클 값과, 그 값을 만들며 돌린 파일을 읽은 횟수."""
+        with mock.patch.object(
+            harness_files, "read_rotated_activity", wraps=harness_files.read_rotated_activity
+        ) as read_rotated:
+            built = self.build_cycle(cycle)
+        return built, read_rotated.call_count
+
+    def make_cycle_for_state(self, state: str):
+        return support.make_cycle(
+            self.harness,
+            f"coupon-{state}",
+            position={"상태": state},
+            activity=[self.agent_entry("agent_start", 30), self.agent_entry("agent_stop", 40)],
+            rotated_activity={1: [self.agent_entry("agent_start", 0), self.agent_entry("agent_stop", 10, "a1")]},
+        )
+
+    def test_unchanged_rotated_files_are_read_once(self):
+        for state in ("작성 중", "완료"):
+            with self.subTest(state=state):
+                cycle = self.make_cycle_for_state(state)
+                first, first_reads = self.build_counting_reads(cycle)
+                second, second_reads = self.build_counting_reads(cycle)
+                self.assertEqual(first_reads, 1)
+                self.assertEqual(second_reads, 0)
+                self.assertEqual(first["work_seconds"], second["work_seconds"])
+                self.assertEqual(second["work_seconds"], 20 * 60)
+
+    def test_changing_only_activity_log_does_not_reread(self):
+        cycle = self.make_cycle_for_state("작성 중")
+        self.build_counting_reads(cycle)
+        support.write_activity_file(
+            cycle / "activity.log",
+            [self.agent_entry("agent_start", 30), self.agent_entry("agent_stop", 50)],
+        )
+        built, reads = self.build_counting_reads(cycle)
+        self.assertEqual(reads, 0)
+        self.assertEqual(built["work_seconds"], 30 * 60)
+
+    def test_replacing_first_rotated_file_rereads(self):
+        cycle = self.make_cycle_for_state("완료")
+        self.build_counting_reads(cycle)
+        replacement = cycle / "replacement"
+        support.write_activity_file(replacement, [self.agent_entry("agent_start", 0), self.agent_entry("agent_stop", 25)])
+        replacement.rename(cycle / "activity.log.1")
+        built, reads = self.build_counting_reads(cycle)
+        self.assertEqual(reads, 1)
+        self.assertEqual(built["work_seconds"], 35 * 60)
+
+    def test_new_third_rotated_file_rereads_and_makes_null(self):
+        cycle = self.make_cycle_for_state("완료")
+        self.build_counting_reads(cycle)
+        support.write_activity_file(cycle / "activity.log.3", [self.agent_entry("agent_start", 0, "z9")])
+        built, reads = self.build_counting_reads(cycle)
+        self.assertEqual(reads, 1)
+        self.assertIsNone(built["work_seconds"])
+
+    def test_read_error_is_not_cached(self):
+        cycle = self.make_cycle_for_state("완료")
+        (cycle / "activity.log.2").mkdir()
+        self.assertIsNone(self.build_cycle(cycle)["work_seconds"])
+        self.assertEqual(snapshot.rotated_activity_cache, {})
+
+    def test_cached_entries_keep_only_calculation_keys(self):
+        cycle = self.make_cycle_for_state("완료")
+        entries, _ = snapshot.read_rotated_activity_cached(cycle)
+        self.assertEqual(
+            set(entries[0]), {"time", "event", "agent_id", "pid", "session_id"}
+        )
 
 
 class UnreadableTest(unittest.TestCase):
