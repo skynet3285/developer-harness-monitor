@@ -1,0 +1,9 @@
+#!/usr/bin/env python3
+"""설치한 developer-harness-monitor 위치를 지우는 파일. 사용법은 README.md의 "지우기"에 있다."""
+
+import sys
+
+from developer_harness_monitor.uninstaller import main
+
+if __name__ == "__main__":
+    sys.exit(main())

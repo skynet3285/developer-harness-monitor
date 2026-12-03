@@ -12,7 +12,7 @@ import support
 from developer_harness_monitor import installer
 from developer_harness_monitor.service import is_process_alive
 
-SOURCE_ENTRIES = installer.INSTALL_ENTRIES + ("install",)
+SOURCE_ENTRIES = installer.INSTALL_ENTRIES + ("install", "uninstall")
 GIT_IDENTITY = ["-c", "user.name=tester", "-c", "user.email=tester@example.com"]
 COMMAND_TIMEOUT_SECONDS = 30
 
@@ -37,6 +37,9 @@ class InstallTestCase(unittest.TestCase):
         self.home.mkdir()
         self.environment = dict(os.environ)
         self.environment["HOME"] = str(self.home)
+        self.path_folder = self.root / "bin"
+        self.path_folder.mkdir()
+        self.environment["PATH"] = str(self.path_folder)
         self.environment["PYTHONDONTWRITEBYTECODE"] = "1"
         self.environment["DEVELOPER_HARNESS_MONITOR_HOME"] = str(self.root / "config")
         self.source = self.root / "source"
@@ -53,6 +56,9 @@ class InstallTestCase(unittest.TestCase):
 
     def install_to(self, location) -> subprocess.CompletedProcess:
         return self.run_command(sys.executable, self.source / "install", location)
+
+    def uninstall_from(self, location, *options) -> subprocess.CompletedProcess:
+        return self.run_command(sys.executable, self.source / "uninstall", *options, location)
 
     def assert_installed(self, completed: subprocess.CompletedProcess) -> None:
         self.assertEqual(completed.returncode, 0, f"stdout:\n{completed.stdout}\nstderr:\n{completed.stderr}")
@@ -111,6 +117,7 @@ class InstallGitStateTest(InstallTestCase):
 
     def setUp(self):
         super().setUp()
+        self.environment["PATH"] += os.pathsep + str(Path(shutil.which("git")).parent)
         self.run_git("init", "-q")
         self.run_git("add", ".")
         self.run_git("commit", "-q", "-m", "원본")
@@ -230,6 +237,234 @@ class InstalledCopyRunsAloneTest(InstallTestCase):
         while is_process_alive(info["pid"]) and time.time() < deadline:
             time.sleep(0.1)
         self.assertFalse(is_process_alive(info["pid"]))
+
+
+def list_tree(folder: Path) -> list:
+    return sorted(str(path.relative_to(folder)) for path in folder.rglob("*"))
+
+
+def write_known_config_files(config_dir: Path, *names: str) -> None:
+    config_dir.mkdir(parents=True, exist_ok=True)
+    for name in names:
+        (config_dir / name).write_text("{}", encoding="utf-8")
+
+
+class UninstallAfterInstallTest(InstallTestCase):
+    def test_default_location_is_removed_and_config_is_kept(self):
+        default_location = self.home / ".local" / "share" / "developer-harness-monitor"
+        self.assert_installed(self.run_command(sys.executable, self.source / "install"))
+        self.assertTrue(default_location.is_dir())
+        config_dir = self.root / "config"
+        harness = support.make_harness(self.root, name="펭귄", folder_name="harness")
+        added = self.run_command(
+            sys.executable, default_location / "developer-harness-monitor", "--config-dir", config_dir, "add", harness
+        )
+        self.assertEqual(added.returncode, 0, added.stderr)
+        write_known_config_files(config_dir, "daemon.log")
+
+        completed = self.run_command(sys.executable, self.source / "uninstall")
+
+        self.assertEqual(completed.returncode, 0, completed.stderr)
+        self.assertFalse(default_location.exists())
+        self.assertTrue((config_dir / "config.json").is_file())
+        self.assertTrue((config_dir / "daemon.log").is_file())
+        self.assertIn(f"지움: {default_location}", completed.stdout)
+        self.assertIn(f"남김: {config_dir}", completed.stdout)
+
+    def test_user_file_keeps_the_folder(self):
+        location = self.root / "installed"
+        self.assert_installed(self.install_to(location))
+        (location / "mine.txt").write_text("내 파일", encoding="utf-8")
+
+        completed = self.uninstall_from(location)
+
+        self.assertEqual(completed.returncode, 0, completed.stderr)
+        self.assertEqual([path.name for path in location.iterdir()], ["mine.txt"])
+        self.assertIn(f"남김: {location}", completed.stdout)
+        self.assertIn("mine.txt", completed.stdout)
+
+    def test_interrupted_install_folder_is_removed(self):
+        location = self.root / "installed"
+        self.assert_installed(self.install_to(location))
+        (location / ".install-abc123").mkdir()
+        (location / ".install-abc123" / "x").write_text("", encoding="utf-8")
+
+        self.assertEqual(self.uninstall_from(location).returncode, 0)
+        self.assertFalse(location.exists())
+
+
+class UninstallRefusalTest(InstallTestCase):
+    def assert_refused(self, location, *options) -> None:
+        before = list_tree(self.root)
+        completed = self.uninstall_from(location, *options)
+        self.assertEqual(completed.returncode, 1, completed.stdout)
+        self.assertIn("오류:", completed.stderr)
+        self.assertEqual(list_tree(self.root), before)
+
+    def test_non_empty_folder_without_mark(self):
+        location = self.root / "occupied"
+        location.mkdir()
+        (location / "mine.txt").write_text("내 파일", encoding="utf-8")
+        self.assert_refused(location)
+
+    def test_empty_folder(self):
+        location = self.root / "empty"
+        location.mkdir()
+        self.assert_refused(location)
+
+    def test_missing_path(self):
+        self.assert_refused(self.root / "missing")
+
+    def test_regular_file(self):
+        target = self.root / "file"
+        target.write_text("x", encoding="utf-8")
+        self.assert_refused(target)
+
+    def test_source_repository_itself(self):
+        (self.source / installer.INSTALLED_MARK_FILE).write_text("{}", encoding="utf-8")
+        self.assert_refused(self.source)
+
+    def test_folder_that_holds_the_source_repository(self):
+        (self.root / installer.INSTALLED_MARK_FILE).write_text("{}", encoding="utf-8")
+        self.assert_refused(self.root)
+
+    def test_refusal_with_purge_keeps_config(self):
+        write_known_config_files(self.root / "config", "config.json")
+        self.assert_refused(self.root / "missing", "--purge")
+
+
+class UninstallPurgeTest(InstallTestCase):
+    def setUp(self):
+        super().setUp()
+        self.location = self.root / "installed"
+        self.assert_installed(self.install_to(self.location))
+        self.config_dir = self.root / "config"
+
+    def test_known_files_and_folder_are_removed(self):
+        write_known_config_files(
+            self.config_dir, "config.json", "daemon.log", "daemon.log.1", "web.log", ".config.json.k3j2.tmp"
+        )
+        completed = self.uninstall_from(self.location, "--purge")
+        self.assertEqual(completed.returncode, 0, completed.stderr)
+        self.assertFalse(self.config_dir.exists())
+        self.assertIn(f"지움: {self.config_dir}", completed.stdout)
+
+    def test_unknown_files_keep_the_folder(self):
+        write_known_config_files(self.config_dir, "config.json", "web.log.2", "notes.txt", "daemon.log.bak")
+        completed = self.uninstall_from(self.location, "--purge")
+        self.assertEqual(completed.returncode, 0, completed.stderr)
+        self.assertEqual(sorted(path.name for path in self.config_dir.iterdir()), ["daemon.log.bak", "notes.txt"])
+        self.assertIn(f"남김: {self.config_dir}", completed.stdout)
+
+    def test_missing_config_dir_is_reported(self):
+        completed = self.uninstall_from(self.location, "--purge")
+        self.assertEqual(completed.returncode, 0, completed.stderr)
+        self.assertIn(f"설정 폴더 없음: {self.config_dir}", completed.stdout)
+
+
+class UninstallStopsServicesTest(InstallTestCase):
+    def setUp(self):
+        super().setUp()
+        self.location = self.root / "installed"
+        self.assert_installed(self.install_to(self.location))
+        self.config_dir = self.root / "config"
+        self.service_pids = []
+        self.addCleanup(self.kill_services)
+
+    def kill_services(self):
+        self.collect_service_pids()
+        for pid in self.service_pids:
+            if is_process_alive(pid):
+                support.kill_process_group(pid)
+
+    def collect_service_pids(self):
+        for info_name in ("daemon.json", "web.json"):
+            info_file = self.config_dir / info_name
+            if info_file.exists():
+                pid = json.loads(info_file.read_text(encoding="utf-8"))["pid"]
+                if pid not in self.service_pids:
+                    self.service_pids.append(pid)
+
+    def start_services(self):
+        executable = self.location / "developer-harness-monitor"
+        for command in ("daemon", "web"):
+            started = self.run_command(
+                sys.executable, executable, "--config-dir", self.config_dir, command, "start", "--port", "0"
+            )
+            self.collect_service_pids()
+            self.assertEqual(started.returncode, 0, started.stderr)
+        self.assertEqual(len(self.service_pids), 2)
+
+    def test_services_stop_only_when_uninstall_proceeds(self):
+        self.start_services()
+        unmarked_folder = self.root / "unmarked"
+        unmarked_folder.mkdir()
+
+        refused = self.uninstall_from(unmarked_folder, "--config-dir", self.config_dir)
+        self.assertEqual(refused.returncode, 1)
+        for pid in self.service_pids:
+            self.assertTrue(is_process_alive(pid))
+
+        completed = self.uninstall_from(self.location, "--config-dir", self.config_dir)
+        self.assertEqual(completed.returncode, 0, completed.stderr)
+        deadline = time.time() + 5
+        while any(is_process_alive(pid) for pid in self.service_pids) and time.time() < deadline:
+            time.sleep(0.1)
+        for pid in self.service_pids:
+            self.assertFalse(is_process_alive(pid))
+        self.assertFalse((self.config_dir / "daemon.json").exists())
+        self.assertFalse((self.config_dir / "web.json").exists())
+
+    def test_stopped_services_are_reported(self):
+        completed = self.uninstall_from(self.location, "--config-dir", self.config_dir)
+        self.assertEqual(completed.returncode, 0, completed.stderr)
+        self.assertIn("데몬: 실행 중이 아님", completed.stdout)
+        self.assertIn("웹 대시보드: 실행 중이 아님", completed.stdout)
+
+
+class UninstallLinksTest(InstallTestCase):
+    def setUp(self):
+        super().setUp()
+        self.location = self.root / "installed"
+        self.assert_installed(self.install_to(self.location))
+        self.executable = self.location / "developer-harness-monitor"
+
+    def test_only_links_to_the_installed_executable_are_removed(self):
+        other_target = self.root / "other"
+        other_target.write_text("x", encoding="utf-8")
+        same_name_link = self.path_folder / "developer-harness-monitor"
+        renamed_link = self.path_folder / "dhm"
+        other_link = self.path_folder / "other-link"
+        regular_file = self.path_folder / "regular"
+        same_name_link.symlink_to(self.executable)
+        renamed_link.symlink_to(self.executable)
+        other_link.symlink_to(other_target)
+        regular_file.write_text("x", encoding="utf-8")
+        local_bin = self.home / ".local" / "bin"
+        local_bin.mkdir(parents=True)
+        home_link = local_bin / "developer-harness-monitor"
+        home_link.symlink_to(self.executable)
+
+        completed = self.uninstall_from(self.location)
+
+        self.assertEqual(completed.returncode, 0, completed.stderr)
+        for removed in (same_name_link, renamed_link, home_link):
+            self.assertFalse(removed.is_symlink())
+            self.assertIn(f"지움: {removed}", completed.stdout)
+        self.assertTrue(other_link.is_symlink())
+        self.assertTrue(regular_file.is_file())
+        self.assertTrue(other_target.is_file())
+
+    def test_unreadable_and_missing_path_folders_are_skipped(self):
+        self.environment["PATH"] = os.pathsep.join(
+            ["", str(self.root / "missing"), str(self.path_folder), str(self.path_folder)]
+        )
+        link = self.path_folder / "dhm"
+        link.symlink_to(self.executable)
+        completed = self.uninstall_from(self.location)
+        self.assertEqual(completed.returncode, 0, completed.stderr)
+        self.assertFalse(link.is_symlink())
+        self.assertEqual(completed.stdout.count(f"지움: {link}"), 1)
 
 
 if __name__ == "__main__":

@@ -51,6 +51,22 @@ developer-harness-monitor web start
 
 데몬과 웹 서버는 띄울 때 읽은 코드로 돌고, `dashboard.html`은 요청마다 읽습니다. 설치한 파일만 새것이면 화면과 API의 값이 서로 맞지 않으므로, 두 서비스를 모두 끄고 설치한 뒤 다시 띄웁니다.
 
+### 지우기
+
+`./uninstall [--config-dir <폴더>] [--purge] [<위치>]`는 `./install`로 설치한 위치를 지웁니다. `./install`처럼 저장소에서만 실행하고, 설치 위치에는 복사되지 않습니다. 저장소가 없으면 `INSTALLED.json`의 `source`에 적힌 저장소를 다시 받아 실행합니다. 위치는 기본 `~/.local/share/developer-harness-monitor`입니다. 설정 폴더는 `--config-dir` > 환경 변수 `DEVELOPER_HARNESS_MONITOR_HOME` > `~/.developer-harness-monitor` 순서로 정합니다.
+
+```bash
+./uninstall                     # 기본 위치를 지우고 설정 폴더는 남김
+./uninstall --purge             # 설정 폴더의 알려진 파일도 지움
+```
+
+- 먼저 설정 폴더의 웹과 데몬을 끕니다. 같은 설정 폴더를 쓰는 다른 실행본의 서비스도 꺼집니다.
+- 설치 위치에서는 설치한 항목(실행 파일, 패키지, `README.md`, 복사 도중의 `.install-*` 임시 폴더)과 `INSTALLED.json`만 지웁니다. 다른 파일이 남으면 폴더와 그 파일을 남깁니다. 도중에 실패하면 다시 실행해 이어서 지웁니다.
+- `PATH`의 폴더와 `~/.local/bin`에서 설치한 실행 파일을 가리키는 심볼릭 링크를 지웁니다. 링크 이름은 따지지 않습니다. 일반 파일과 다른 곳을 가리키는 링크는 건드리지 않습니다.
+- 설정 폴더는 `--purge`를 줄 때만 지웁니다. 지우는 파일은 `config.json`, `daemon.json`, `web.json`, `daemon.log`, `web.log`, 그 로그의 `.<숫자>` 백업, `.<JSON 이름>.*.tmp` 임시 파일입니다. 다른 파일이 있으면 폴더와 그 파일을 남깁니다.
+- 지운 것은 `지움: <경로>`, 남긴 것은 `남김: <경로> (<이유>)`로 출력합니다.
+- 위치가 원래 저장소와 겹치거나, 없거나 폴더가 아니거나, `INSTALLED.json`이 없으면 서비스도 끄지 않고 아무것도 지우지 않은 채 1로 끝납니다. 지우다 실패한 것이 있으면 `지우지 못함:`을 출력하고 나머지를 지운 뒤 1로 끝납니다. 그 밖에는 0입니다.
+
 ## 하네스 등록
 
 ```bash
@@ -444,6 +460,7 @@ developer-harness-monitor config --log-max-bytes 2097152 --log-backup-count 5   
 ```
 developer-harness-monitor    실행 파일
 install                      설치 실행 파일
+uninstall                    설치한 위치를 지우는 실행 파일
 developer_harness_monitor/
   harness_files.py           하네스 파일 읽기, 세션 상태 판단
   processes.py               기록된 프로세스가 살아 있는 Claude Code인지 확인
@@ -456,6 +473,7 @@ developer_harness_monitor/
   dashboard.html             웹 대시보드 화면
   cli.py                     명령, 표 출력
   installer.py               작업 트리를 다른 위치에 복사해 설치
+  uninstaller.py             설치한 위치, 서비스, PATH의 링크 지우기
 tests/                       unittest 테스트와 도우미(support.py)
 ```
 
@@ -467,4 +485,4 @@ tests/                       unittest 테스트와 도우미(support.py)
 python3 -m unittest discover -s tests
 ```
 
-테스트는 임시 폴더에 가짜 하네스와 설정 폴더를 만들고, 자식 프로세스의 `HOME`과 `DEVELOPER_HARNESS_MONITOR_HOME`도 임시 폴더로 둡니다. 사용자의 `~/.developer-harness-monitor`와 데몬에 닿지 않습니다. 데몬과 웹 테스트는 `--port 0`으로 빈 포트를 쓰고, 로그 테스트는 수백 바이트의 작은 한도로 데몬을 띄워 돌리기를 확인하며, 끝나면 띄운 데몬과 웹 서버를 모두 끝냅니다. 세션 상태 테스트는 `sleep`하는 Python 프로세스를 직접 띄우고(일부는 `claude`라는 이름의 심볼릭 링크로 띄워 Claude Code로 보이게 함), 테스트가 끝날 때 모두 끝냅니다. 터미널 출력의 자르기 테스트는 가상 터미널(pty)을 씁니다. 응답하지 않는 데몬 테스트는 Linux에서만 돌고, `daemon stop`의 5초 대기 때문에 몇 초 걸립니다. 설치 테스트는 저장소의 실행 파일과 패키지를 임시 폴더에 복사한 가짜 원본으로 임시 위치에 설치하며 `~/.local/share`에 쓰지 않습니다. 동시 읽기 테스트는 훅처럼 `activity.log`에 한글 줄을 쓰고 돌리는 스레드와 `build_status` 반복 읽기를 2초 동안 함께 돌립니다. 읽기 권한을 빼는 테스트는 root로 돌면 건너뜁니다.
+테스트는 임시 폴더에 가짜 하네스와 설정 폴더를 만들고, 자식 프로세스의 `HOME`과 `DEVELOPER_HARNESS_MONITOR_HOME`도 임시 폴더로 둡니다. 사용자의 `~/.developer-harness-monitor`와 데몬에 닿지 않습니다. 데몬과 웹 테스트는 `--port 0`으로 빈 포트를 쓰고, 로그 테스트는 수백 바이트의 작은 한도로 데몬을 띄워 돌리기를 확인하며, 끝나면 띄운 데몬과 웹 서버를 모두 끝냅니다. 세션 상태 테스트는 `sleep`하는 Python 프로세스를 직접 띄우고(일부는 `claude`라는 이름의 심볼릭 링크로 띄워 Claude Code로 보이게 함), 테스트가 끝날 때 모두 끝냅니다. 터미널 출력의 자르기 테스트는 가상 터미널(pty)을 씁니다. 응답하지 않는 데몬 테스트는 Linux에서만 돌고, `daemon stop`의 5초 대기 때문에 몇 초 걸립니다. 설치 테스트는 저장소의 실행 파일과 패키지를 임시 폴더에 복사한 가짜 원본으로 임시 위치에 설치하며 `~/.local/share`에 쓰지 않습니다. 지우기 테스트도 임시 HOME과 임시 PATH 폴더만 써서 `~/.local/bin`과 실제 설치 위치를 보지 않습니다. 동시 읽기 테스트는 훅처럼 `activity.log`에 한글 줄을 쓰고 돌리는 스레드와 `build_status` 반복 읽기를 2초 동안 함께 돌립니다. 읽기 권한을 빼는 테스트는 root로 돌면 건너뜁니다.
