@@ -1,4 +1,5 @@
 import datetime
+import re
 import socket
 import unittest
 from datetime import timedelta
@@ -173,7 +174,7 @@ class WebRoutesTest(WebTestCase):
         self.assertEqual(status, 200)
         self.assertTrue(content_type.startswith("text/html"))
         self.assertIn(b"<table", body)
-        self.assertIn(b"<title>developer-harness-monitor</title>", body)
+        self.assertIn("<title>개발자 작업 현황</title>".encode("utf-8"), body)
 
     def test_unknown_paths_are_not_found(self):
         for path in ("/api/nope", "/api/cycles", "/api/status/x"):
@@ -346,19 +347,197 @@ class DashboardFileTest(unittest.TestCase):
 
     def test_harness_cards_and_cycle_table_fields(self):
         for text in ("진행 중", "끝난 사이클", "date-row", "<th>시작</th>", "harness.label", "cycle.started_at", "cycle.ended_at",
-                     "cycle.duration_seconds", "cycle.requirement", "cycle.error", "끝난 사이클 포함"):
+                     "cycle.duration_seconds", "detail.requirement", "cycle.error", "끝난 사이클 포함"):
             self.assertIn(text, self.dashboard)
 
     def test_cycle_view_shows_detail_sections(self):
-        for text in ("실행 중인 에이전트", "최근 행동", "마지막 보고", "이력", "검사 명령", "하네스 보기로 돌아가기", "recent_actions"):
+        for text in ("실행 중인 에이전트", "최근 행동", "마지막 보고", "이력", "검사 명령", "recent_actions"):
             self.assertIn(text, self.dashboard)
 
     def test_data_source_and_failure_texts(self):
         self.assertIn("status.source", self.dashboard)
-        self.assertIn("데몬에서 받음", self.dashboard)
-        self.assertIn("데몬이 꺼져 있어 하네스 파일을 직접 읽음", self.dashboard)
-        self.assertIn("웹 서버 응답 실패", self.dashboard)
+        self.assertIn("데몬에서 받았어요", self.dashboard)
+        self.assertIn("데몬이 꺼져 있어서 하네스 파일을 직접 읽었어요", self.dashboard)
+        self.assertIn("웹 서버가 응답하지 않아요", self.dashboard)
         self.assertNotIn("데몬 응답 실패", self.dashboard)
+
+    def style_text(self):
+        return re.search(r"<style>(.*?)</style>", self.dashboard, re.S).group(1)
+
+    def test_summary_bar(self):
+        for text in ('id="summary"', 'id="summary-harnesses"', 'id="summary-in-progress"', 'id="summary-attention"',
+                     'id="summary-attention-detail"', "summarizeStatus", "renderSummary", "하네스", "진행 중인 사이클",
+                     "주의가 필요한 세션"):
+            self.assertIn(text, self.dashboard)
+        summarize = re.search(r"function summarizeStatus\(status\) \{.*?\n  \}\n", self.dashboard, re.S).group(0)
+        self.assertIn("SESSION_ROW_CLASSES", summarize)
+        self.assertIn("is_finished", summarize)
+
+    def test_status_badges(self):
+        self.assertIn("function makeBadge", self.dashboard)
+        style = self.style_text()
+        for selector in (".badge", ".badge-danger", ".badge-warning", ".badge-info", ".badge-success", ".badge-neutral",
+                         ".badge-accent"):
+            self.assertIn(selector, style)
+
+    def test_dark_mode_and_color_variables(self):
+        style = self.style_text()
+        self.assertIn(':root[data-theme="dark"]', style)
+        self.assertIn("color-scheme", style)
+        outside_declarations = re.sub(r"--[\w-]+:[^;]+;", "", style)
+        self.assertIsNone(re.search(r"#[0-9a-fA-F]{3,8}\b|rgba?\(|hsla?\(", outside_declarations))
+
+    def test_narrow_screen_layout(self):
+        self.assertIn('<meta name="viewport"', self.dashboard)
+        self.assertIn(".table-scroll", self.dashboard)
+        self.assertIn("overflow-x: auto", self.dashboard)
+        make_table = re.search(r"function makeTable\(.*?\n  \}\n", self.dashboard, re.S).group(0)
+        self.assertIn("table-scroll", make_table)
+        self.assertIn("max-width: 600px", self.dashboard)
+
+    def test_duration_column_is_right_aligned(self):
+        style = self.style_text()
+        rule = re.search(r"th\.col-duration,\s*td\.col-duration\s*\{([^}]*)\}", style)
+        self.assertIsNotNone(rule)
+        self.assertIn("text-align: right", rule.group(1))
+        make_table = re.search(r"function makeTable\(.*?\n  \}\n", self.dashboard, re.S).group(0)
+        self.assertIn("DURATION_COLUMN_CLASS", make_table)
+
+    def script_text(self):
+        return re.search(r"<script>(.*)</script>", self.dashboard, re.S).group(1)
+
+    def test_title_and_icon_navigation(self):
+        self.assertIn("<title>개발자 작업 현황</title>", self.dashboard)
+        self.assertIn("<h1><a href=\"#/\">개발자 작업 현황</a></h1>", self.dashboard)
+        for label in ("개발자 대시보드", "자세히 보기"):
+            self.assertIn(f'title="{label}"', self.dashboard)
+            self.assertIn(f'aria-label="{label}"', self.dashboard)
+        self.assertGreaterEqual(self.dashboard.count("<svg"), 4)
+        self.assertIn("aria-current", self.dashboard)
+        self.assertIn(".icon-link.active", self.style_text())
+
+    def test_theme_toggle_survives_blocked_storage(self):
+        script = self.script_text()
+        self.assertIn('id="theme-toggle"', self.dashboard)
+        self.assertIn("localStorage", script)
+        for function_name in ("readSavedTheme", "saveTheme"):
+            body = re.search(rf"function {function_name}\(.*?\n  \}}\n", script, re.S).group(0)
+            self.assertIn("try {", body)
+            self.assertIn("catch (error)", body)
+        self.assertIn("prefers-color-scheme: dark", script)
+        self.assertIn("dataset.theme", script)
+
+    def test_year_filter_tags(self):
+        script = self.script_text()
+        self.assertIn('id="year-filter"', self.dashboard)
+        for text in ("collectFinishedYears", "filterByStartYear", "resolveSelectedYear", "selectedYear", "전체"):
+            self.assertIn(text, script)
+        self.assertIn(".year-tag", self.style_text())
+
+    def test_finished_table_scrolls_and_sticks_date_rows(self):
+        script = self.script_text()
+        for text in ("FINISHED_SCROLL_CYCLE_LIMIT = 5", "shouldLoadMoreRows", "describeStartMonthDay", "finishedTableStates",
+                     "restoreScroll"):
+            self.assertIn(text, script)
+        for removed in ("findPinnedDateText", "pinned-date", "pinnedDateText"):
+            self.assertNotIn(removed, self.dashboard)
+        style = self.style_text()
+        self.assertIn(".finished-scroll", style)
+        self.assertIn("overflow-y: auto", style)
+        date_rule = re.search(r"tr\.date-row td\s*\{([^}]*)\}", style)
+        self.assertIsNotNone(date_rule)
+        self.assertIn("position: sticky", date_rule.group(1))
+        self.assertIn("--table-header-height", date_rule.group(1))
+
+    def test_in_progress_table_shows_name_summary_and_badge_only(self):
+        script = self.script_text()
+        self.assertNotIn("describeCycleTarget", script)
+        in_progress = re.search(r"function inProgressCells\(.*?\n  \}\n", script, re.S).group(0)
+        self.assertIn("describeCurrentActionSummary", in_progress)
+        self.assertNotIn("subtext", in_progress)
+        self.assertNotIn("sessionCell", in_progress)
+        summary = re.search(r"function describeCurrentActionSummary\(.*?\n  \}\n", script, re.S).group(0)
+        self.assertIn("description", summary)
+        self.assertNotIn("target", summary)
+
+    def test_position_column_does_not_wrap(self):
+        self.assertIn('className: "position"', self.script_text())
+        rule = re.search(r"td\.session,\s*td\.position\s*\{([^}]*)\}", self.style_text())
+        self.assertIsNotNone(rule)
+        self.assertIn("white-space: nowrap", rule.group(1))
+
+    def test_working_duration_flows_from_gray_to_text_color(self):
+        script = self.script_text()
+        style = self.style_text()
+        self.assertIn("SESSION_WORKING", script)
+        self.assertIn("syncDurationWave", script)
+        self.assertIn("animationDelay", script)
+        self.assertIn("@keyframes duration-flow", style)
+        rule = re.search(r"\.duration-working\s*\{([^}]*)\}", style).group(1)
+        self.assertIn("background-clip: text", rule)
+        self.assertIn("--duration-dim-text", rule)
+        reduced = re.search(r"@media \(prefers-reduced-motion: reduce\) \{(.*?)\n  \}", style, re.S).group(1)
+        self.assertIn("animation: none", reduced)
+        self.assertIn("--duration-dim-text", re.search(r':root\[data-theme="dark"\]\s*\{.*?\n  \}', style, re.S).group(0))
+
+    def test_whole_row_navigates_to_cycle(self):
+        script = self.script_text()
+        self.assertIn("makeRowNavigate", script)
+        navigate = re.search(r"function makeRowNavigate\(.*?\n  \}\n", script, re.S).group(0)
+        self.assertIn("getSelection", navigate)
+        self.assertIn("window.location.hash = href", navigate)
+        for function_name in ("makeCycleTableRows", "makeInProgressSection", "makeFinishedRows"):
+            body = re.search(rf"function {function_name}\(.*?\n  \}}\n", script, re.S).group(0)
+            self.assertIn("cycleLinkHref", body)
+        style = self.style_text()
+        self.assertIn("tr.clickable-row", style)
+        self.assertIn("cursor: pointer", style)
+
+    def test_history_actor_is_colored_text_without_wrapping(self):
+        script = self.script_text()
+        for actor in ("사람", "개발자", "설계 에이전트", "실행 에이전트"):
+            self.assertRegex(script, rf'"{actor}": "actor-[a-z-]+"')
+        style = self.style_text()
+        self.assertIn("white-space: nowrap", re.search(r"td\.history-actor\s*\{([^}]*)\}", style).group(1))
+        for name in ("human", "developer", "design-agent", "execution-agent"):
+            self.assertIn(f"td.actor-{name}", style)
+            self.assertIn(f"--actor-{name}-text", style)
+
+    def test_back_link_is_icon_only(self):
+        link = re.search(r'<a href="#/" id="back-to-harnesses"[^>]*>(.*?)</a>', self.dashboard, re.S)
+        self.assertIsNotNone(link)
+        self.assertIn('aria-label="하네스별 보기로 돌아가기"', link.group(0))
+        self.assertIn('title="하네스별 보기로 돌아가기"', link.group(0))
+        self.assertIn("<svg", link.group(1))
+        self.assertNotIn("돌아가기", re.sub(r"<[^>]*>", "", link.group(1)))
+
+    def test_year_filter_has_tags_only(self):
+        self.assertNotIn("시작 년도</span>", self.dashboard)
+        self.assertNotIn("YEAR_FILTER_LABEL", self.dashboard)
+        self.assertNotIn("year-filter-label", self.dashboard)
+
+    def test_screen_state_is_kept_across_refresh(self):
+        script = self.script_text()
+        for text in ("collapsedHarnessPaths", "finishedTableStates", "selectedYear", "isUserScrollingTable", "aria-expanded"):
+            self.assertIn(text, script)
+
+    def test_cycle_view_cards_and_colors(self):
+        script = self.script_text()
+        for text in ("makeFactCard", "makeRunningAgentsCard", "makeRecentActionsCard", "makeLastReportCard", "makeHistoryCard",
+                     "makeRecentActionItem", "action-time", "action-summary", "action-command", "HISTORY_ACTION_TONES",
+                     "REVIEW_MODE_TONES", "makeReviewModeFact"):
+            self.assertIn(text, script)
+        for action in ("시작", "작성", "피드백", "승인", "되돌림", "결정", "커밋", "push", "PR", "중지"):
+            self.assertRegex(script, rf'"{action}": "[a-z]+"')
+        for mode in ("자동", "반자동", "수동"):
+            self.assertRegex(script, rf'"{mode}": "[a-z]+"')
+        self.assertIn(".action-time", self.style_text())
+        self.assertIn(".card-title", self.style_text())
+
+    def test_card_toggle_for_each_harness(self):
+        script = self.script_text()
+        self.assertIn("card-toggle", script)
+        self.assertIn('toggle.setAttribute("aria-expanded"', script)
 
 
 if __name__ == "__main__":
