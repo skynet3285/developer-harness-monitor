@@ -1,0 +1,79 @@
+import json
+import tempfile
+import unittest
+from pathlib import Path
+
+from harness_monitor import config
+
+
+class ConfigTestCase(unittest.TestCase):
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.root = Path(temporary.name)
+        self.config_dir = self.root / "config"
+
+
+class ResolveConfigDirTest(ConfigTestCase):
+    def test_option_wins(self):
+        environ = {"HARNESS_MONITOR_HOME": str(self.root / "from-env")}
+        resolved = config.resolve_config_dir(str(self.root / "from-option"), environ, self.root / "home")
+        self.assertEqual(resolved, self.root / "from-option")
+
+    def test_environment_variable_before_home(self):
+        environ = {"HARNESS_MONITOR_HOME": str(self.root / "from-env")}
+        self.assertEqual(config.resolve_config_dir(None, environ, self.root / "home"), self.root / "from-env")
+
+    def test_home_default(self):
+        resolved = config.resolve_config_dir(None, {}, self.root / "home")
+        self.assertEqual(resolved, self.root / "home" / ".harness-monitor")
+
+    def test_always_absolute(self):
+        self.assertTrue(config.resolve_config_dir("relative/config", {}, self.root).is_absolute())
+        self.assertTrue(config.resolve_config_dir(None, {"HARNESS_MONITOR_HOME": "relative"}, self.root).is_absolute())
+
+
+class LoadAndSaveConfigTest(ConfigTestCase):
+    def test_defaults_without_file(self):
+        self.assertEqual(config.load_config(self.config_dir), {"port": 8765, "stall_minutes": 10, "harnesses": []})
+        self.assertFalse(self.config_dir.exists())
+
+    def test_missing_keys_use_defaults(self):
+        self.config_dir.mkdir()
+        (self.config_dir / "config.json").write_text('{"stall_minutes": 5}', encoding="utf-8")
+        self.assertEqual(config.load_config(self.config_dir), {"port": 8765, "stall_minutes": 5, "harnesses": []})
+
+    def test_broken_file(self):
+        self.config_dir.mkdir()
+        (self.config_dir / "config.json").write_text("{", encoding="utf-8")
+        with self.assertRaises(config.ConfigError):
+            config.load_config(self.config_dir)
+
+    def test_save_then_load(self):
+        saved = {"port": 9000, "stall_minutes": 3, "harnesses": ["/한글/경로"]}
+        config.save_config(self.config_dir, saved)
+        self.assertEqual(config.load_config(self.config_dir), saved)
+        self.assertEqual(json.loads((self.config_dir / "config.json").read_text(encoding="utf-8")), saved)
+        self.assertEqual(sorted(path.name for path in self.config_dir.iterdir()), ["config.json"])
+
+
+class DaemonInfoTest(ConfigTestCase):
+    def test_write_read_remove(self):
+        self.config_dir.mkdir()
+        self.assertIsNone(config.read_daemon_info(self.config_dir))
+        info = {"pid": 123, "host": "127.0.0.1", "port": 8765, "started_at": "2026-12-03T02:00:00"}
+        config.write_daemon_info(self.config_dir, info)
+        self.assertEqual(config.read_daemon_info(self.config_dir), info)
+        config.remove_daemon_info(self.config_dir)
+        config.remove_daemon_info(self.config_dir)
+        self.assertIsNone(config.read_daemon_info(self.config_dir))
+
+    def test_broken_daemon_info(self):
+        self.config_dir.mkdir()
+        (self.config_dir / "daemon.json").write_text('{"pid": "x"}', encoding="utf-8")
+        with self.assertRaises(ValueError):
+            config.read_daemon_info(self.config_dir)
+
+
+if __name__ == "__main__":
+    unittest.main()

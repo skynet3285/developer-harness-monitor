@@ -1,0 +1,256 @@
+"""테스트 도우미: 가짜 하네스 만들기, 격리한 설정 폴더로 CLI 실행, 데몬 정리.
+
+테스트는 저장소 루트에서 `python3 -m unittest discover -s tests`로 실행한다.
+"""
+
+import datetime
+import json
+import os
+import signal
+import subprocess
+import sys
+import tempfile
+import unittest
+import urllib.error
+import urllib.request
+from pathlib import Path
+from typing import Dict, List, Optional, Tuple
+
+from harness_monitor.daemon import is_process_alive
+
+REPOSITORY_ROOT = Path(__file__).resolve().parent.parent
+EXECUTABLE = REPOSITORY_ROOT / "harness-monitor"
+
+CLI_TIMEOUT_SECONDS = 20
+HTTP_TIMEOUT_SECONDS = 5
+# 자식 프로세스의 터미널 폭. ps 줄이 잘리지 않게 넉넉히 둔다.
+WIDE_TERMINAL_COLUMNS = 200
+
+DEFAULT_POSITION = {
+    "작업": "설계",
+    "단계": "-",
+    "회차": "1",
+    "버전": "v1",
+    "피드백": "개발자 0, 사람 0",
+    "상태": "작성 중",
+}
+DEFAULT_OPTIONS = {
+    "시작일": "2026-12-03",
+    "대상 저장소": "workspace/shop-backend",
+    "브랜치": "feature/coupon",
+    "시작 커밋": "5f3a08c1a98bafac1f1ebc3df413ac25eaac52ee",
+    "설계 검토": "자동",
+    "결과 검토": "반자동",
+    "검사 명령": "python3 -m unittest discover -s tests",
+}
+DEFAULT_HISTORY = [("12-03 01:42", "-", "-", "시작", "사람", "./cycle start")]
+
+
+def make_harness(root, name: Optional[str] = None, folder_name: str = "harness") -> Path:
+    """가짜 하네스 폴더. `name`이 있으면 `./init`과 같은 형식의 harness.local.md를 쓴다. `cycles/`는 항상 만든다."""
+    harness = Path(root) / folder_name
+    (harness / "cycles").mkdir(parents=True)
+    if name is not None:
+        (harness / "harness.local.md").write_text(
+            "# 이 하네스의 이름과 설정\n\n"
+            "`./init`이 만든 파일입니다. 바꾸려면 `./init`을 다시 실행합니다(`README.md`의 \"준비\").\n\n"
+            f"- 이름: {name}\n"
+            f"- 하네스: 개발자 {name} 하네스\n"
+            f"- 개발자: 개발자 {name}\n\n"
+            "## 설정\n\n"
+            "여기 없는 항목은 `./cycle`에 정해진 기본값을 씁니다.\n\n"
+            "(사람이 정한 설정 없음)\n",
+            encoding="utf-8",
+        )
+    return harness
+
+
+def activity_entry(
+    time: datetime.datetime,
+    event: str,
+    agent: str = "개발자",
+    agent_id: Optional[str] = None,
+    tool: Optional[str] = None,
+    target: Optional[str] = None,
+) -> dict:
+    """cycle-activity.py 훅이 activity.log에 쓰는 것과 같은 항목."""
+    entry = {"time": time.isoformat(timespec="seconds"), "agent_id": agent_id, "agent": agent, "event": event}
+    if tool is not None:
+        entry["tool"] = tool
+    if target is not None:
+        entry["target"] = target
+    return entry
+
+
+def format_record(cycle_name: str, position: Dict[str, str], options: Dict[str, str], history) -> str:
+    """`./cycle start`가 만들고 개발자가 갱신하는 record.md와 같은 글."""
+    option_lines = "".join(f"- {key}: {value}\n" for key, value in options.items())
+    position_line = " / ".join(f"{key}: {value}" for key, value in position.items())
+    history_rows = "".join("| " + " | ".join(row) + " |\n" for row in history)
+    return (
+        f"# {cycle_name}\n\n"
+        f"## 옵션\n{option_lines}\n"
+        f"## 현재 위치\n- {position_line}\n\n"
+        "## 이력\n"
+        "| 시각 | 작업 | 버전 | 일 | 누가 | 내용 |\n"
+        "|---|---|---|---|---|---|\n"
+        f"{history_rows}"
+    )
+
+
+def make_cycle(
+    harness,
+    cycle_name: str,
+    position: Optional[Dict[str, str]] = None,
+    options: Optional[Dict[str, str]] = None,
+    history=None,
+    activity: Optional[list] = None,
+    session_id: Optional[str] = None,
+    requirement: Optional[str] = None,
+    record_modified_at: Optional[datetime.datetime] = None,
+) -> Path:
+    """가짜 사이클 폴더.
+
+    - `position`: 현재 위치에서 기본값(`DEFAULT_POSITION`)과 다른 칸만 준다.
+    - `activity`: activity.log의 줄. dict는 JSON 한 줄로, 문자열은 그대로 쓴다(깨진 줄 시험용). None이면 파일이 없다.
+    - `record_modified_at`: record.md의 수정 시각을 이 시각으로 돌린다.
+    """
+    folder = Path(harness) / "cycles" / cycle_name
+    folder.mkdir(parents=True)
+    record_text = format_record(
+        cycle_name,
+        {**DEFAULT_POSITION, **(position or {})},
+        DEFAULT_OPTIONS if options is None else options,
+        DEFAULT_HISTORY if history is None else history,
+    )
+    (folder / "record.md").write_text(record_text, encoding="utf-8")
+    if activity is not None:
+        lines = [line if isinstance(line, str) else json.dumps(line, ensure_ascii=False) for line in activity]
+        (folder / "activity.log").write_text("".join(line + "\n" for line in lines), encoding="utf-8")
+    if session_id is not None:
+        (folder / "session").write_text(session_id + "\n", encoding="utf-8")
+    if requirement is not None:
+        (folder / "brief.md").write_text(
+            f"# 브리프: {cycle_name}\n\n## 요구사항\n\n{requirement}\n\n## 옵션\n- 대상 저장소: workspace/shop-backend\n",
+            encoding="utf-8",
+        )
+    if record_modified_at is not None:
+        set_modified_at(folder / "record.md", record_modified_at)
+    return folder
+
+
+def set_modified_at(path, moment: datetime.datetime) -> None:
+    timestamp = moment.timestamp()
+    os.utime(path, (timestamp, timestamp))
+
+
+def collect_file_states(root) -> Dict[str, Tuple[bytes, int]]:
+    """`root` 아래 모든 파일의 경로 → (내용 바이트, st_mtime_ns). 명령 실행 전후를 비교해 파일이 바뀌지 않았는지 본다."""
+    states = {}
+    for path in sorted(Path(root).rglob("*")):
+        if path.is_file():
+            states[str(path)] = (path.read_bytes(), path.stat().st_mtime_ns)
+    return states
+
+
+class MonitorTestCase(unittest.TestCase):
+    """임시 폴더 안에서 CLI와 데몬을 돌리는 테스트.
+
+    자식 프로세스의 `HOME`과 `HARNESS_MONITOR_HOME`을 임시 폴더로 두고 `--config-dir`도 넘겨,
+    코드에 실수가 있어도 사용자 홈의 `~/.harness-monitor`에 닿지 않게 한다.
+    """
+
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.root = Path(temporary.name)
+        self.home = self.root / "home"
+        self.config_dir = self.root / "config"
+        self.harnesses_root = self.root / "harnesses"
+        self.home.mkdir()
+        self.harnesses_root.mkdir()
+        self.environment = dict(os.environ)
+        self.environment["HOME"] = str(self.home)
+        self.environment["HARNESS_MONITOR_HOME"] = str(self.config_dir)
+        self.environment["COLUMNS"] = str(WIDE_TERMINAL_COLUMNS)
+        self.daemon_pids: List[int] = []
+        self.spawned_processes: List[subprocess.Popen] = []
+
+    def run_cli(self, *args: str, columns: Optional[int] = None, cwd=None) -> subprocess.CompletedProcess:
+        environment = dict(self.environment)
+        if columns is not None:
+            environment["COLUMNS"] = str(columns)
+        command = [sys.executable, str(EXECUTABLE), "--config-dir", str(self.config_dir), *args]
+        return subprocess.run(
+            command, env=environment, cwd=cwd, capture_output=True, text=True, timeout=CLI_TIMEOUT_SECONDS
+        )
+
+    def read_registered_harnesses(self) -> List[str]:
+        return json.loads((self.config_dir / "config.json").read_text(encoding="utf-8"))["harnesses"]
+
+    def assert_succeeded(self, completed: subprocess.CompletedProcess) -> None:
+        self.assertEqual(completed.returncode, 0, f"stdout:\n{completed.stdout}\nstderr:\n{completed.stderr}")
+
+    def spawn(self, command: List[str], **popen_options) -> subprocess.Popen:
+        """테스트가 직접 띄우는 프로세스. 테스트가 끝나면 kill하고 wait한다."""
+        process = subprocess.Popen(command, **popen_options)
+        self.spawned_processes.append(process)
+        self.addCleanup(self.kill_spawned_process, process)
+        return process
+
+    @staticmethod
+    def kill_spawned_process(process: subprocess.Popen) -> None:
+        if process.poll() is None:
+            process.kill()
+        process.wait()
+
+    def read_daemon_info(self) -> Optional[dict]:
+        daemon_file = self.config_dir / "daemon.json"
+        if not daemon_file.exists():
+            return None
+        return json.loads(daemon_file.read_text(encoding="utf-8"))
+
+    def start_daemon(self) -> int:
+        """`daemon start --port 0`으로 데몬을 띄우고 포트를 돌려준다. 정리는 시작보다 먼저 등록한다."""
+        self.addCleanup(self.stop_daemons)
+        completed = self.run_cli("daemon", "start", "--port", "0")
+        info = self.read_daemon_info()
+        if info is not None:
+            self.daemon_pids.append(info["pid"])
+        self.assert_succeeded(completed)
+        self.assertIsNotNone(info)
+        return info["port"]
+
+    def stop_daemons(self) -> None:
+        """`daemon stop`을 실행하고, 그래도 남은 데몬은 프로세스 그룹째 SIGKILL로 끝낸다."""
+        try:
+            self.run_cli("daemon", "stop")
+        except subprocess.TimeoutExpired:
+            pass
+        for pid in self.daemon_pids:
+            if is_process_alive(pid):
+                kill_process_group(pid)
+
+    def http_get(self, port: int, path: str) -> Tuple[int, str, bytes]:
+        """(상태 코드, Content-Type, 본문)."""
+        url = f"http://127.0.0.1:{port}{path}"
+        try:
+            with urllib.request.urlopen(url, timeout=HTTP_TIMEOUT_SECONDS) as response:
+                return response.status, response.headers.get("Content-Type", ""), response.read()
+        except urllib.error.HTTPError as error:
+            return error.code, error.headers.get("Content-Type", ""), error.read()
+
+    def http_get_json(self, port: int, path: str) -> Tuple[int, dict]:
+        status, _, body = self.http_get(port, path)
+        return status, json.loads(body.decode("utf-8"))
+
+
+def kill_process_group(pid: int) -> None:
+    """데몬은 `start_new_session`으로 떠 프로세스 그룹 ID가 pid와 같다. 그룹이 아니면 pid 하나에 보낸다."""
+    try:
+        os.killpg(pid, signal.SIGKILL)
+    except (ProcessLookupError, PermissionError):
+        try:
+            os.kill(pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass

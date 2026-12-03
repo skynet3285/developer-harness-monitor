@@ -1,0 +1,173 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>harness-monitor</title>
+<style>
+  :root {
+    --text: #1f2328;
+    --muted: #656d76;
+    --border: #d0d7de;
+    --header-background: #f6f8fa;
+    --stalled-background: #fff8c5;
+    --error-background: #ffebe9;
+    --idle-text: #8c959f;
+  }
+  body {
+    margin: 24px;
+    font-family: -apple-system, "Segoe UI", "Noto Sans KR", sans-serif;
+    font-size: 14px;
+    color: var(--text);
+  }
+  h1 { font-size: 20px; margin: 0 0 12px; }
+  .toolbar { display: flex; gap: 16px; align-items: center; margin-bottom: 12px; color: var(--muted); }
+  .error-message { color: #cf222e; font-weight: 600; }
+  table { border-collapse: collapse; width: 100%; }
+  th, td { border-bottom: 1px solid var(--border); padding: 6px 8px; text-align: left; vertical-align: top; }
+  th { background: var(--header-background); white-space: nowrap; }
+  td.last-activity { font-family: ui-monospace, "SFMono-Regular", monospace; font-size: 12px; word-break: break-all; }
+  tr.stalled td { background: var(--stalled-background); }
+  tr.harness-error td { background: var(--error-background); }
+  tr.idle td { color: var(--idle-text); }
+  .legend span { padding: 2px 6px; margin-right: 8px; }
+  .legend .stalled { background: var(--stalled-background); }
+  .legend .harness-error { background: var(--error-background); }
+</style>
+</head>
+<body>
+<h1>harness-monitor</h1>
+<div class="toolbar">
+  <label><input type="checkbox" id="include-finished"> 끝난 사이클 포함</label>
+  <span>마지막 갱신: <span id="updated-at">-</span></span>
+  <span id="error-message" class="error-message"></span>
+</div>
+<p class="legend"><span class="stalled">멈춘 듯</span><span class="harness-error">하네스 오류</span></p>
+<table>
+  <thead>
+    <tr>
+      <th>하네스</th><th>사이클</th><th>작업</th><th>단계</th><th>회차</th>
+      <th>상태</th><th>피드백</th><th>에이전트</th><th>마지막 활동</th>
+    </tr>
+  </thead>
+  <tbody id="cycle-rows"></tbody>
+</table>
+<p id="empty-message"></p>
+<script>
+  "use strict";
+
+  const REFRESH_SECONDS = 3;
+  const EMPTY_CELL = "-";
+  const IDLE_STATE = "쉬는 중";
+  const STALLED_SUFFIX = " (멈춘 듯)";
+  const EVENT_LABELS = { agent_start: "시작", agent_stop: "끝", blocked: "막힘" };
+
+  const includeFinishedBox = document.getElementById("include-finished");
+  const updatedAtText = document.getElementById("updated-at");
+  const errorMessageText = document.getElementById("error-message");
+  const cycleRowsBody = document.getElementById("cycle-rows");
+  const emptyMessageText = document.getElementById("empty-message");
+
+  function formatElapsed(seconds) {
+    const minutes = Math.floor(seconds / 60);
+    const hours = Math.floor(minutes / 60);
+    const days = Math.floor(hours / 24);
+    if (days > 0) return `${days}일`;
+    if (hours > 0) return `${hours}시간 ${minutes % 60}분`;
+    if (minutes > 0) return `${minutes}분`;
+    return `${seconds}초`;
+  }
+
+  function formatClock(timeText) {
+    const [datePart, clockPart] = timeText.split("T");
+    const today = new Date();
+    const todayText = [
+      today.getFullYear(),
+      String(today.getMonth() + 1).padStart(2, "0"),
+      String(today.getDate()).padStart(2, "0"),
+    ].join("-");
+    if (datePart === todayText) return clockPart;
+    return `${datePart.slice(5)} ${clockPart.slice(0, 5)}`;
+  }
+
+  function describeLastActivity(cycle) {
+    const activity = cycle.last_activity;
+    if (!activity) return EMPTY_CELL;
+    const parts = [formatClock(activity.time)];
+    if (cycle.idle_seconds !== null) parts.push(`${formatElapsed(cycle.idle_seconds)} 전`);
+    parts.push(activity.agent, activity.tool, EVENT_LABELS[activity.event], activity.target);
+    return parts.filter(Boolean).join(" ");
+  }
+
+  function describeFeedback(feedback) {
+    return feedback ? `${feedback.developer}/${feedback.human}` : EMPTY_CELL;
+  }
+
+  function describeRunningAgents(cycle) {
+    return cycle.running_agents.map((agent) => agent.agent || EMPTY_CELL).join(",") || EMPTY_CELL;
+  }
+
+  function cycleCells(harness, cycle) {
+    return [
+      harness.title,
+      cycle.name,
+      cycle.task,
+      cycle.stage,
+      `${cycle.round} ${cycle.version}`,
+      cycle.state + (cycle.is_stalled ? STALLED_SUFFIX : ""),
+      describeFeedback(cycle.feedback),
+      describeRunningAgents(cycle),
+      describeLastActivity(cycle),
+    ];
+  }
+
+  function harnessOnlyCells(harness, stateText) {
+    return [harness.title, EMPTY_CELL, EMPTY_CELL, EMPTY_CELL, EMPTY_CELL, stateText, EMPTY_CELL, EMPTY_CELL, EMPTY_CELL];
+  }
+
+  // target에는 명령 문자열이 그대로 들어 있다. HTML로 해석해 넣으면 스크립트가 실행될 수 있어 textContent만 쓴다.
+  function makeRow(cells, rowClass) {
+    const row = document.createElement("tr");
+    if (rowClass) row.className = rowClass;
+    cells.forEach((cellText, index) => {
+      const cell = document.createElement("td");
+      if (index === cells.length - 1) cell.className = "last-activity";
+      cell.textContent = cellText;
+      row.appendChild(cell);
+    });
+    return row;
+  }
+
+  function makeHarnessRows(harness) {
+    if (harness.error) return [makeRow(harnessOnlyCells(harness, `오류: ${harness.error}`), "harness-error")];
+    if (harness.cycles.length === 0) return [makeRow(harnessOnlyCells(harness, IDLE_STATE), "idle")];
+    return harness.cycles.map((cycle) => makeRow(cycleCells(harness, cycle), cycle.is_stalled ? "stalled" : ""));
+  }
+
+  function renderStatus(status) {
+    const rows = status.harnesses.flatMap(makeHarnessRows);
+    cycleRowsBody.replaceChildren(...rows);
+    emptyMessageText.textContent =
+      status.harnesses.length === 0 ? "등록한 하네스가 없습니다. harness-monitor add <하네스 폴더>로 등록합니다." : "";
+    updatedAtText.textContent = status.generated_at.replace("T", " ");
+  }
+
+  async function refresh() {
+    const query = includeFinishedBox.checked ? "?all=1" : "";
+    try {
+      const response = await fetch(`/api/status${query}`, { cache: "no-store" });
+      const body = await response.json();
+      if (!response.ok) throw new Error(body.error || `HTTP ${response.status}`);
+      renderStatus(body);
+      errorMessageText.textContent = "";
+    } catch (error) {
+      errorMessageText.textContent = `데몬 응답 실패: ${error.message}`;
+    }
+  }
+
+  includeFinishedBox.addEventListener("change", refresh);
+  refresh();
+  setInterval(refresh, REFRESH_SECONDS * 1000);
+</script>
+</body>
+</html>
