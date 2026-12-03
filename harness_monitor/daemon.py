@@ -2,11 +2,16 @@
 
 데몬은 `127.0.0.1`에만 열고 인증이 없다. 요청마다 config.json을 다시 읽으므로 하네스 등록은 데몬을 다시 띄우지
 않아도 반영된다. 세션 상태의 프로세스 확인은 데몬과 Claude Code가 같은 기계에서 같은 사용자로 돈다고 본다.
+
+daemon.log에는 데몬 시작과 끝, 오류 응답(4xx, 5xx), 처리하지 못한 예외만 쓴다. 성공한 요청은 쓰지 않는다.
+데몬이 파일을 직접 열고 한 파일이 `log_max_bytes`를 넘기 전에 daemon.log.1 ~ .N(`log_backup_count`)으로 돌린다.
 """
 
 import datetime
 import http.client
 import json
+import logging
+import logging.handlers
 import os
 import signal
 import subprocess
@@ -33,6 +38,12 @@ STOP_TIMEOUT_SECONDS = 5.0
 KILL_TIMEOUT_SECONDS = 2.0
 POLL_INTERVAL_SECONDS = 0.1
 LOG_TAIL_LINE_COUNT = 10
+
+LOG_TIME_FORMAT = "%Y-%m-%dT%H:%M:%S"
+NULL_DEVICE_PATH = "/dev/null"
+STDOUT_FILE_DESCRIPTOR = 1
+STDERR_FILE_DESCRIPTOR = 2
+HTTP_ERROR_STATUS_MIN = 400
 
 STATE_STOPPED = "stopped"
 STATE_RUNNING = "running"
@@ -156,6 +167,77 @@ def inspect_daemon(config_dir) -> DaemonState:
     return DaemonState(STATE_STALE, pid, info)
 
 
+# ---------- 로그 ----------
+
+LOGGER = logging.getLogger("harness_monitor.daemon")
+LOGGER.setLevel(logging.INFO)
+LOGGER.propagate = False
+
+
+class ByteSizeRotatingFileHandler(logging.handlers.RotatingFileHandler):
+    """한 줄을 쓰기 전에 파일이 `maxBytes`에 닿을 것 같으면 먼저 돌린다.
+
+    표준 구현은 글자 수로 재서 한국어 줄이 들어가면 파일이 한도를 넘는다. 여기서는 UTF-8 바이트로 잰다.
+    한 줄이 한도보다 길지 않으면 어느 파일도 한도를 넘지 않는다.
+    """
+
+    def shouldRollover(self, record: logging.LogRecord) -> bool:
+        if self.stream is None:
+            self.stream = self._open()
+        self.stream.seek(0, os.SEEK_END)
+        position = self.stream.tell()
+        line_bytes = len(f"{self.format(record)}\n".encode("utf-8"))
+        return position > 0 and position + line_bytes >= self.maxBytes
+
+
+def is_stderr_daemon_log(log_path: Path) -> bool:
+    """fd 2가 `log_path`와 같은 파일이면 True. `daemon start`가 띄운 데몬이 이 경우다."""
+    try:
+        stderr_stat = os.fstat(STDERR_FILE_DESCRIPTOR)
+        log_stat = os.stat(log_path)
+    except OSError:
+        return False
+    return (stderr_stat.st_dev, stderr_stat.st_ino) == (log_stat.st_dev, log_stat.st_ino)
+
+
+def redirect_standard_streams_to_null() -> None:
+    """fd 1, 2를 `/dev/null`로 돌려, 돌린 뒤의 옛 daemon.log를 계속 쥐고 쓰지 않게 한다."""
+    null_descriptor = os.open(NULL_DEVICE_PATH, os.O_WRONLY)
+    try:
+        os.dup2(null_descriptor, STDOUT_FILE_DESCRIPTOR)
+        os.dup2(null_descriptor, STDERR_FILE_DESCRIPTOR)
+    finally:
+        os.close(null_descriptor)
+
+
+def open_daemon_log(config_dir: Path, max_bytes: int, backup_count: int) -> logging.Handler:
+    """daemon.log를 직접 열어 `LOGGER`에 붙이고 그 파일 핸들러를 돌려준다. 끝낼 때 `close_daemon_log`로 닫는다.
+
+    fd 2가 daemon.log이면(`daemon start`) fd 1, 2를 `/dev/null`로 돌린다. 아니면(포그라운드 `daemon run`)
+    터미널(stderr)에도 같은 줄을 보인다.
+    """
+    log_path = config.daemon_log_path(config_dir)
+    formatter = logging.Formatter("%(asctime)s %(message)s", datefmt=LOG_TIME_FORMAT)
+    file_handler = ByteSizeRotatingFileHandler(
+        log_path, maxBytes=max_bytes, backupCount=backup_count, encoding="utf-8"
+    )
+    file_handler.setFormatter(formatter)
+    LOGGER.addHandler(file_handler)
+    if is_stderr_daemon_log(log_path):
+        redirect_standard_streams_to_null()
+    else:
+        terminal_handler = logging.StreamHandler(sys.stderr)
+        terminal_handler.setFormatter(formatter)
+        LOGGER.addHandler(terminal_handler)
+    return file_handler
+
+
+def close_daemon_log() -> None:
+    for handler in list(LOGGER.handlers):
+        LOGGER.removeHandler(handler)
+        handler.close()
+
+
 # ---------- HTTP 서버 ----------
 
 class ApiError(Exception):
@@ -176,6 +258,10 @@ class MonitorServer(ThreadingHTTPServer):
     @property
     def port(self) -> int:
         return self.server_address[1]
+
+    def handle_error(self, request, client_address) -> None:
+        """요청 처리 중 잡히지 않은 예외를 traceback과 함께 daemon.log에 남긴다. 호출은 `except` 블록 안이어야 한다."""
+        LOGGER.exception("처리하지 못한 예외: %s:%s", client_address[0], client_address[1])
 
 
 def require_query_value(query: dict, key: str) -> str:
@@ -265,8 +351,12 @@ class MonitorRequestHandler(BaseHTTPRequestHandler):
         detail = snapshot.build_cycle_detail(harness_path, cycle_name, datetime.datetime.now())
         return render_json(detail)
 
+    def log_request(self, code="-", size="-"):
+        if int(code) >= HTTP_ERROR_STATUS_MIN:
+            super().log_request(code, size)
+
     def log_message(self, format, *args):
-        sys.stderr.write(f"{now_text()} {self.address_string()} {format % args}\n")
+        LOGGER.info("%s %s", self.address_string(), format % args)
 
 
 # ---------- 명령 ----------
@@ -282,17 +372,21 @@ def run_daemon(config_dir: Path, port: Optional[int]) -> int:
     if state.kind in (STATE_RUNNING, STATE_UNRESPONSIVE):
         print(f"이 설정 폴더의 데몬(pid {state.pid})이 이미 떠 있습니다: {config_dir}", file=sys.stderr)
         return 1
-    chosen_port = config.load_config(config_dir)["port"] if port is None else port
+    settings = config.load_config(config_dir)
+    max_bytes, backup_count = config.read_log_settings(settings)
+    chosen_port = settings["port"] if port is None else port
     try:
         server = MonitorServer(chosen_port, config_dir)
     except OSError as error:
         print(f"{HOST}:{chosen_port}에서 서버를 열 수 없습니다: {error}", file=sys.stderr)
         return 1
-    # 시그널 처리기에서 server.shutdown()을 부르면 serve_forever와 서로 기다려 멈춘다.
-    # SystemExit을 일으켜 serve_forever를 빠져나오고 finally에서 정리한다.
-    signal.signal(signal.SIGTERM, raise_system_exit)
-    signal.signal(signal.SIGINT, raise_system_exit)
+    exit_code = 0
     try:
+        open_daemon_log(config_dir, max_bytes, backup_count)
+        # 시그널 처리기에서 server.shutdown()을 부르면 serve_forever와 서로 기다려 멈춘다.
+        # SystemExit을 일으켜 serve_forever를 빠져나오고 finally에서 정리한다.
+        signal.signal(signal.SIGTERM, raise_system_exit)
+        signal.signal(signal.SIGINT, raise_system_exit)
         config.write_daemon_info(
             config_dir,
             {
@@ -303,13 +397,18 @@ def run_daemon(config_dir: Path, port: Optional[int]) -> int:
                 "config_dir": str(config_dir),
             },
         )
-        print(f"{now_text()} 데몬 시작: pid {os.getpid()}, {daemon_url(server.port)}", file=sys.stderr, flush=True)
+        LOGGER.info("데몬 시작: pid %s, %s", os.getpid(), daemon_url(server.port))
         server.serve_forever()
+    except Exception:
+        # fd 2를 /dev/null로 돌렸으므로 여기서 남기지 않으면 사라진다.
+        LOGGER.exception("데몬이 예외로 멈췄습니다")
+        exit_code = 1
     finally:
         server.server_close()
         remove_own_daemon_info(config_dir)
-        print(f"{now_text()} 데몬 끝: pid {os.getpid()}", file=sys.stderr, flush=True)
-    return 0
+        LOGGER.info("데몬 끝: pid %s", os.getpid())
+        close_daemon_log()
+    return exit_code
 
 
 def remove_own_daemon_info(config_dir: Path) -> None:

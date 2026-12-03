@@ -8,9 +8,11 @@ import json
 import os
 import tempfile
 from pathlib import Path
-from typing import Mapping, Optional
+from typing import Mapping, Optional, Tuple
 
 DEFAULT_PORT = 8765
+DEFAULT_LOG_MAX_BYTES = 1024 * 1024
+DEFAULT_LOG_BACKUP_COUNT = 3
 CONFIG_DIR_ENVIRONMENT_VARIABLE = "HARNESS_MONITOR_HOME"
 DEFAULT_CONFIG_FOLDER_NAME = ".harness-monitor"
 CONFIG_FILE = "config.json"
@@ -23,7 +25,12 @@ class ConfigError(Exception):
 
 
 def default_config() -> dict:
-    return {"port": DEFAULT_PORT, "harnesses": []}
+    return {
+        "port": DEFAULT_PORT,
+        "harnesses": [],
+        "log_max_bytes": DEFAULT_LOG_MAX_BYTES,
+        "log_backup_count": DEFAULT_LOG_BACKUP_COUNT,
+    }
 
 
 def resolve_config_dir(option_value: Optional[str], environ: Mapping[str, str], home) -> Path:
@@ -74,6 +81,20 @@ def load_config(config_dir: Path) -> dict:
     known_values = {key: value for key, value in stored.items() if key in config}
     config.update(known_values)
     return config
+
+
+def read_log_settings(settings: dict) -> Tuple[int, int]:
+    """(log_max_bytes, log_backup_count). 둘 다 1 이상의 정수여야 한다(bool 제외). 아니면 ConfigError.
+
+    `load_config`는 이 검사를 하지 않는다. 잘못된 로그 설정이 로그와 무관한 명령을 막지 않게 하기 위해서다.
+    """
+    values = []
+    for key in ("log_max_bytes", "log_backup_count"):
+        value = settings[key]
+        if isinstance(value, bool) or not isinstance(value, int) or value < 1:
+            raise ConfigError(f"설정 {key}는 1 이상의 정수여야 합니다: {value!r}")
+        values.append(value)
+    return values[0], values[1]
 
 
 def save_config(config_dir: Path, config: dict) -> None:

@@ -47,6 +47,7 @@ harness-monitor daemon run [--port N]     # 포그라운드에서 돌린다. Ctr
 
 - 서버는 `127.0.0.1`에만 열고 인증이 없습니다. 포트는 `--port`, 없으면 설정의 `port`(기본 8765)입니다. `--port 0`이면 운영체제가 고른 포트를 씁니다.
 - `daemon start`는 데몬이 `/api/health`에 응답할 때까지 최대 5초 기다리고, pid와 주소를 출력합니다. 데몬이 먼저 끝나거나(포트 사용 중 등) 시간이 지나면 `daemon.log`의 마지막 줄들을 보여 주고 종료 코드 1로 끝납니다.
+- `daemon.log`에는 데몬 시작과 끝, 오류 응답(4xx, 5xx), 처리하지 못한 예외의 traceback만 씁니다. 성공한 요청(2xx, 3xx)은 쓰지 않습니다. 데몬이 파일을 직접 열고, 한 줄을 쓰면 한도에 닿을 것 같을 때 먼저 `daemon.log` → `daemon.log.1` → `.2` … 로 돌립니다. 한도는 바이트로 재며 기본 1 MiB(1048576바이트)입니다. `daemon.log`를 뺀 `.1`~`.N` 파일을 기본 3개(`log_backup_count`) 남기고 더 오래된 파일은 지웁니다. 그래서 파일은 모두 네 개까지 있습니다. 포그라운드 `daemon run`은 같은 줄을 터미널과 `daemon.log`에 함께 씁니다.
 - 이미 응답하는 데몬이 있으면 `daemon start`는 "이미 실행 중"과 주소를 출력하고 0으로 끝납니다. `daemon run`은 같은 설정 폴더의 데몬이 떠 있으면 띄우지 않고 1로 끝납니다.
 - 데몬은 이 설정 폴더의 `daemon.json`에 pid와 포트를 적고, 끝날 때 지웁니다. `daemon.json`이 남아 있지만 그 프로세스가 없으면, `daemon start`와 `daemon stop`이 남은 파일로 보고 지웁니다.
 - `daemon stop`은 `daemon.json`의 pid가 `/api/health`의 pid와 같을 때 SIGTERM을 보내고, 5초 안에 끝나지 않으면 SIGKILL을 보냅니다. 실행 중이 아니면 "실행 중이 아님"을 출력하고 0으로 끝납니다.
@@ -77,7 +78,8 @@ harness-monitor [--config-dir 폴더] <명령>
   ps [-a|--all] [--json]                     사이클마다 한 줄
   show <하네스> [<사이클>] [--json]          하네스 하나 또는 사이클 하나를 자세히
   watch [-a|--all] [-n 초] [--count 횟수]    ps를 주기적으로 새로 고침
-  config [--port N]                          설정 보기와 바꾸기
+  config [--port N] [--log-max-bytes N] [--log-backup-count N]
+                                             설정 보기와 바꾸기
   daemon start|stop|status|run [--port N]    데몬
 ```
 
@@ -270,16 +272,18 @@ API는 모두 `GET`이고 응답은 `application/json; charset=utf-8`입니다.
 
 | 파일 | 내용 | 쓰는 쪽 |
 |---|---|---|
-| `config.json` | `{"port": 8765, "harnesses": ["/절대/경로", ...]}`. 없는 키는 기본값. 모르는 키는 읽을 때 무시하고, 다음에 설정을 쓸 때 파일에서 빠진다 | `add`, `remove`, `config` |
+| `config.json` | `{"port": 8765, "harnesses": ["/절대/경로", ...], "log_max_bytes": 1048576, "log_backup_count": 3}`. 없는 키는 기본값. 모르는 키는 읽을 때 무시하고, 다음에 설정을 쓸 때 파일에서 빠진다 | `add`, `remove`, `config` |
 | `daemon.json` | `{"pid", "host", "port", "started_at", "config_dir"}`. 데몬이 실제로 연 포트 | 데몬. 끝날 때 지운다 |
-| `daemon.log` | 데몬의 stdout, stderr와 요청 로그 | 데몬 |
+| `daemon.log` | 데몬 시작과 끝, 오류 응답, 처리하지 못한 예외 | 데몬 |
+| `daemon.log.1` … `daemon.log.N` | 돌린 옛 로그. 번호가 클수록 오래됨. `N`은 `log_backup_count` | 데몬 |
 
 ```bash
 harness-monitor config                      # 설정 보기
 harness-monitor config --port 9000          # 데몬 포트
+harness-monitor config --log-max-bytes 2097152 --log-backup-count 5   # 로그 한도(바이트)와 보관 개수, 둘 다 1 이상
 ```
 
-데몬은 요청마다 `config.json`을 다시 읽습니다. 하네스 등록과 등록 빼기는 데몬을 다시 띄우지 않아도 다음 요청부터 반영됩니다. 포트는 `daemon stop` 뒤 `daemon start`로 다시 띄워야 반영됩니다. `config.json`은 임시 파일에 쓴 뒤 바꿔 넣으므로 데몬이 쓰는 도중의 파일을 읽지 않습니다.
+데몬은 요청마다 `config.json`을 다시 읽습니다. 하네스 등록과 등록 빼기는 데몬을 다시 띄우지 않아도 다음 요청부터 반영됩니다. 포트와 로그 설정은 `daemon stop` 뒤 `daemon start`로 다시 띄워야 반영됩니다. `config.json`의 로그 설정이 1 이상의 정수가 아니면 `daemon start`와 `daemon run`이 1로 끝나고 원인을 보여 줍니다. `config.json`은 임시 파일에 쓴 뒤 바꿔 넣으므로 데몬이 쓰는 도중의 파일을 읽지 않습니다.
 
 ## 읽는 하네스 파일
 
@@ -320,4 +324,4 @@ tests/                       unittest 테스트와 도우미(support.py)
 python3 -m unittest discover -s tests
 ```
 
-테스트는 임시 폴더에 가짜 하네스와 설정 폴더를 만들고, 자식 프로세스의 `HOME`과 `HARNESS_MONITOR_HOME`도 임시 폴더로 둡니다. 사용자의 `~/.harness-monitor`와 데몬에 닿지 않습니다. 데몬 테스트는 `--port 0`으로 빈 포트를 쓰고, 끝나면 띄운 데몬을 모두 끝냅니다. 세션 상태 테스트는 `sleep`하는 Python 프로세스를 직접 띄우고(일부는 `claude`라는 이름의 심볼릭 링크로 띄워 Claude Code로 보이게 함), 테스트가 끝날 때 모두 끝냅니다. 터미널 출력의 자르기 테스트는 가상 터미널(pty)을 씁니다. 응답하지 않는 데몬 테스트는 Linux에서만 돌고, `daemon stop`의 5초 대기 때문에 몇 초 걸립니다.
+테스트는 임시 폴더에 가짜 하네스와 설정 폴더를 만들고, 자식 프로세스의 `HOME`과 `HARNESS_MONITOR_HOME`도 임시 폴더로 둡니다. 사용자의 `~/.harness-monitor`와 데몬에 닿지 않습니다. 데몬 테스트는 `--port 0`으로 빈 포트를 쓰고, 로그 테스트는 수백 바이트의 작은 한도로 데몬을 띄워 돌리기를 확인하며, 끝나면 띄운 데몬을 모두 끝냅니다. 세션 상태 테스트는 `sleep`하는 Python 프로세스를 직접 띄우고(일부는 `claude`라는 이름의 심볼릭 링크로 띄워 Claude Code로 보이게 함), 테스트가 끝날 때 모두 끝냅니다. 터미널 출력의 자르기 테스트는 가상 터미널(pty)을 씁니다. 응답하지 않는 데몬 테스트는 Linux에서만 돌고, `daemon stop`의 5초 대기 때문에 몇 초 걸립니다.

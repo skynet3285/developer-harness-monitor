@@ -32,23 +32,25 @@ class ResolveConfigDirTest(ConfigTestCase):
         self.assertTrue(config.resolve_config_dir("relative/config", {}, self.root).is_absolute())
         self.assertTrue(config.resolve_config_dir(None, {"HARNESS_MONITOR_HOME": "relative"}, self.root).is_absolute())
 
+LOG_DEFAULTS = {"log_max_bytes": 1048576, "log_backup_count": 3}
+
 
 class LoadAndSaveConfigTest(ConfigTestCase):
     def test_defaults_without_file(self):
-        self.assertEqual(config.load_config(self.config_dir), {"port": 8765, "harnesses": []})
+        self.assertEqual(config.load_config(self.config_dir), {**LOG_DEFAULTS, "port": 8765, "harnesses": []})
         self.assertFalse(self.config_dir.exists())
 
     def test_missing_keys_use_defaults(self):
         self.config_dir.mkdir()
         (self.config_dir / "config.json").write_text('{"port": 9000}', encoding="utf-8")
-        self.assertEqual(config.load_config(self.config_dir), {"port": 9000, "harnesses": []})
+        self.assertEqual(config.load_config(self.config_dir), {**LOG_DEFAULTS, "port": 9000, "harnesses": []})
 
     def test_unknown_keys_are_dropped(self):
         self.config_dir.mkdir()
         config_file = self.config_dir / "config.json"
         config_file.write_text('{"stall_minutes": 5, "harnesses": ["/하네스"]}', encoding="utf-8")
         loaded = config.load_config(self.config_dir)
-        self.assertEqual(loaded, {"port": 8765, "harnesses": ["/하네스"]})
+        self.assertEqual(loaded, {**LOG_DEFAULTS, "port": 8765, "harnesses": ["/하네스"]})
         config.save_config(self.config_dir, loaded)
         self.assertNotIn("stall_minutes", json.loads(config_file.read_text(encoding="utf-8")))
 
@@ -59,11 +61,43 @@ class LoadAndSaveConfigTest(ConfigTestCase):
             config.load_config(self.config_dir)
 
     def test_save_then_load(self):
-        saved = {"port": 9000, "harnesses": ["/한글/경로"]}
+        saved = {**LOG_DEFAULTS, "port": 9000, "harnesses": ["/한글/경로"]}
         config.save_config(self.config_dir, saved)
         self.assertEqual(config.load_config(self.config_dir), saved)
         self.assertEqual(json.loads((self.config_dir / "config.json").read_text(encoding="utf-8")), saved)
         self.assertEqual(sorted(path.name for path in self.config_dir.iterdir()), ["config.json"])
+
+
+class ReadLogSettingsTest(unittest.TestCase):
+    def read(self, max_bytes, backup_count):
+        return config.read_log_settings({"log_max_bytes": max_bytes, "log_backup_count": backup_count})
+
+    def test_valid_values(self):
+        self.assertEqual(self.read(2048, 5), (2048, 5))
+        self.assertEqual(self.read(1, 1), (1, 1))
+
+    def test_defaults_are_valid(self):
+        self.assertEqual(config.read_log_settings(config.default_config()), (1048576, 3))
+
+    def test_rejects_zero_and_negative(self):
+        for invalid in (0, -1):
+            with self.subTest(invalid=invalid):
+                with self.assertRaises(config.ConfigError):
+                    self.read(invalid, 3)
+                with self.assertRaises(config.ConfigError):
+                    self.read(1024, invalid)
+
+    def test_rejects_strings_floats_and_bools(self):
+        for invalid in ("abc", "10", 1.5, True, None):
+            with self.subTest(invalid=invalid):
+                with self.assertRaises(config.ConfigError):
+                    self.read(invalid, 3)
+                with self.assertRaises(config.ConfigError):
+                    self.read(1024, invalid)
+
+    def test_error_names_the_key(self):
+        with self.assertRaisesRegex(config.ConfigError, "log_backup_count"):
+            self.read(1024, 0)
 
 
 class DaemonInfoTest(ConfigTestCase):

@@ -512,17 +512,28 @@ def run_watch(args, config_dir: Path) -> int:
 
 def run_config(args, config_dir: Path) -> int:
     settings = config.load_config(config_dir)
-    if args.port is not None:
-        if not 0 <= args.port <= MAX_PORT:
-            raise UserInputError(f"포트는 0부터 {MAX_PORT} 사이로 줍니다: {args.port}")
-        settings["port"] = args.port
+    if args.port is not None and not 0 <= args.port <= MAX_PORT:
+        raise UserInputError(f"포트는 0부터 {MAX_PORT} 사이로 줍니다: {args.port}")
+    for option_name, value in (("--log-max-bytes", args.log_max_bytes), ("--log-backup-count", args.log_backup_count)):
+        if value is not None and value < 1:
+            raise UserInputError(f"{option_name}는 1 이상으로 줍니다: {value}")
+    changes = {
+        "port": args.port,
+        "log_max_bytes": args.log_max_bytes,
+        "log_backup_count": args.log_backup_count,
+    }
+    changed_values = {key: value for key, value in changes.items() if value is not None}
+    if changed_values:
+        settings.update(changed_values)
         config.save_config(config_dir, settings)
         print("설정을 저장했습니다.")
     print(f"설정 폴더: {config_dir}")
     print(f"포트: {settings['port']}")
+    print(f"로그 크기 한도: {settings['log_max_bytes']} 바이트")
+    print(f"로그 보관 개수: {settings['log_backup_count']}개")
     print(f"등록한 하네스: {len(settings['harnesses'])}개")
-    if args.port is not None:
-        print("포트는 데몬을 다시 띄워야 반영됩니다: harness-monitor daemon stop 뒤 harness-monitor daemon start")
+    if changed_values:
+        print("포트와 로그 설정은 데몬을 다시 띄워야 반영됩니다: harness-monitor daemon stop 뒤 harness-monitor daemon start")
     return EXIT_SUCCESS
 
 
@@ -582,6 +593,10 @@ def build_parser() -> argparse.ArgumentParser:
 
     config_parser = commands.add_parser("config", help="설정 보기와 바꾸기")
     config_parser.add_argument("--port", type=int, help="데몬 포트")
+    config_parser.add_argument("--log-max-bytes", type=int, metavar="N", help="daemon.log 한 파일의 크기 한도(바이트)")
+    config_parser.add_argument(
+        "--log-backup-count", type=int, metavar="N", help="돌린 뒤 남기는 daemon.log.1 ~ .N 파일 수"
+    )
     config_parser.set_defaults(handler=run_config)
 
     daemon_parser = commands.add_parser("daemon", help="데몬 시작, 중지, 상태 확인, 포그라운드 실행")

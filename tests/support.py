@@ -270,6 +270,19 @@ class MonitorTestCase(unittest.TestCase):
             return None
         return json.loads(daemon_file.read_text(encoding="utf-8"))
 
+    def write_log_settings(self, max_bytes, backup_count) -> None:
+        """config.json의 로그 설정을 검사 없이 그대로 쓴다. 나머지 키는 지킨다."""
+        config_file = self.config_dir / "config.json"
+        stored = json.loads(config_file.read_text(encoding="utf-8")) if config_file.exists() else {}
+        stored.update({"log_max_bytes": max_bytes, "log_backup_count": backup_count})
+        config_file.parent.mkdir(parents=True, exist_ok=True)
+        config_file.write_text(json.dumps(stored), encoding="utf-8")
+
+    def read_daemon_log(self, suffix: str = "") -> str:
+        """`daemon.log<suffix>`의 내용. 파일이 없으면 빈 문자열."""
+        log_file = self.config_dir / f"daemon.log{suffix}"
+        return log_file.read_text(encoding="utf-8") if log_file.exists() else ""
+
     def start_daemon(self) -> int:
         """`daemon start --port 0`으로 데몬을 띄우고 포트를 돌려준다. 정리는 시작보다 먼저 등록한다."""
         self.addCleanup(self.stop_daemons)

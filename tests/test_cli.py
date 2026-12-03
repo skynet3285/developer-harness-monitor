@@ -32,6 +32,7 @@ CLEAR_SCREEN = "\033[2J\033[H"
 LONG_TARGET = "echo " + "아주 긴 명령 " * 20
 # 자르기 시험의 터미널 폭. 마지막 활동 앞 칸들(83칸)은 들어가고 LONG_TARGET은 잘린다.
 TERMINAL_COLUMNS = 100
+LOG_DEFAULTS = {"log_max_bytes": 1048576, "log_backup_count": 3}
 
 
 def text_from_display_column(line: str, column: int) -> str:
@@ -461,7 +462,27 @@ class ConfigCommandTest(CliTestCase):
         completed = self.run_cli("config")
         self.assert_succeeded(completed)
         self.assertIn("포트: 8765", completed.stdout)
+        self.assertIn("로그 크기 한도: 1048576 바이트", completed.stdout)
+        self.assertIn("로그 보관 개수: 3개", completed.stdout)
         self.assertNotIn("멈춤", completed.stdout)
+
+    def test_set_log_settings_writes_both_and_says_restart_needed(self):
+        completed = self.run_cli("config", "--log-max-bytes", "2048", "--log-backup-count", "5")
+        self.assert_succeeded(completed)
+        stored = self.read_config()
+        self.assertEqual((stored["log_max_bytes"], stored["log_backup_count"]), (2048, 5))
+        self.assertIn("로그 크기 한도: 2048 바이트", completed.stdout)
+        self.assertIn("로그 보관 개수: 5개", completed.stdout)
+        self.assertIn("데몬을 다시 띄워야 반영됩니다", completed.stdout)
+
+    def test_invalid_log_settings_are_rejected_without_writing(self):
+        for option in ("--log-max-bytes", "--log-backup-count"):
+            for invalid in ("0", "-1"):
+                with self.subTest(option=option, invalid=invalid):
+                    completed = self.run_cli("config", option, invalid)
+                    self.assertEqual(completed.returncode, 1)
+                    self.assertIn(option, completed.stderr)
+                    self.assertFalse((self.config_dir / "config.json").exists())
 
     def test_stall_minutes_option_is_rejected(self):
         completed = self.run_cli("config", "--stall-minutes", "5")
@@ -478,7 +499,7 @@ class ConfigCommandTest(CliTestCase):
         self.assert_succeeded(completed)
         self.assertNotIn("멈춤", completed.stdout)
         self.assert_succeeded(self.run_cli("config", "--port", "9000"))
-        self.assertEqual(self.read_config(), {"port": 9000, "harnesses": [str(self.harness)]})
+        self.assertEqual(self.read_config(), {**LOG_DEFAULTS, "port": 9000, "harnesses": [str(self.harness)]})
 
     def test_set_port_says_restart_needed(self):
         completed = self.run_cli("config", "--port", "9000")

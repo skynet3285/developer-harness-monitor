@@ -1,9 +1,12 @@
 import datetime
 import json
+import logging
 import os
+import shutil
 import signal
 import socket
 import sys
+import tempfile
 import unittest
 from datetime import timedelta
 from pathlib import Path
@@ -264,6 +267,147 @@ class UnresponsiveDaemonTest(DaemonTestCase):
             os.kill(pid, signal.SIGCONT)
         except ProcessLookupError:
             pass
+
+
+SMALL_LOG_MAX_BYTES = 400
+SMALL_LOG_BACKUP_COUNT = 2
+ROTATION_REQUEST_COUNT = 50
+
+
+class DaemonLogTest(DaemonTestCase):
+    def start_daemon_with_small_log(self) -> int:
+        self.write_log_settings(SMALL_LOG_MAX_BYTES, SMALL_LOG_BACKUP_COUNT)
+        return self.start_daemon()
+
+    def send_not_found_requests(self, port: int, count: int) -> None:
+        for number in range(count):
+            self.assertEqual(self.http_get(port, f"/api/nope/{number}")[0], 404)
+
+    def test_logs_only_errors_and_lifecycle(self):
+        port = self.start_daemon()
+        pid = self.read_daemon_info()["pid"]
+        self.assertIn(f"데몬 시작: pid {pid}", self.read_daemon_log())
+
+        before = self.read_daemon_log()
+        for _ in range(3):
+            for path in ("/", "/api/health", "/api/status"):
+                self.assertEqual(self.http_get(port, path)[0], 200)
+        self.assertEqual(self.read_daemon_log(), before)
+
+        self.assertEqual(self.http_get(port, "/api/nope")[0], 404)
+        self.assertEqual(self.http_get(port, "/api/harness")[0], 400)
+        (self.config_dir / "config.json").write_text("{", encoding="utf-8")
+        self.assertEqual(self.http_get(port, "/api/status")[0], 500)
+        log_lines = self.read_daemon_log().splitlines()
+        for path, status in (("/api/nope", "404"), ("/api/harness", "400"), ("/api/status", "500")):
+            with self.subTest(path=path):
+                self.assertTrue(any(path in line and status in line for line in log_lines), log_lines)
+
+        self.assert_succeeded(self.run_cli("daemon", "stop"))
+        self.assertIn(f"데몬 끝: pid {pid}", self.read_daemon_log())
+
+    def test_rotates_by_size_and_keeps_backup_count(self):
+        port = self.start_daemon_with_small_log()
+        self.send_not_found_requests(port, ROTATION_REQUEST_COUNT)
+        self.assert_succeeded(self.run_cli("daemon", "stop"))
+
+        for suffix in ("", ".1", ".2"):
+            with self.subTest(suffix=suffix):
+                log_file = self.config_dir / f"daemon.log{suffix}"
+                self.assertTrue(log_file.exists())
+                self.assertLessEqual(log_file.stat().st_size, SMALL_LOG_MAX_BYTES)
+        self.assertFalse((self.config_dir / "daemon.log.3").exists())
+        self.assertIn(f"/api/nope/{ROTATION_REQUEST_COUNT - 1} ", self.read_daemon_log())
+
+    @unittest.skipUnless(Path("/proc/self/fd").is_dir(), "/proc이 필요합니다")
+    def test_does_not_hold_rotated_files(self):
+        port = self.start_daemon_with_small_log()
+        pid = self.read_daemon_info()["pid"]
+        self.send_not_found_requests(port, ROTATION_REQUEST_COUNT)
+        self.assertTrue((self.config_dir / "daemon.log.2").exists())
+
+        fd_folder = Path(f"/proc/{pid}/fd")
+        links = {entry.name: os.readlink(entry) for entry in fd_folder.iterdir()}
+        self.assertEqual(links["1"], "/dev/null")
+        self.assertEqual(links["2"], "/dev/null")
+        for target in links.values():
+            with self.subTest(target=target):
+                self.assertNotIn("daemon.log.", target)
+                self.assertNotIn("(deleted)", target)
+
+        self.assertEqual(self.http_get(port, "/api/after-rotation")[0], 404)
+        self.assertIn("/api/after-rotation", self.read_daemon_log())
+
+    def test_start_failure_shows_log_tail(self):
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as occupier:
+            occupier.bind(("127.0.0.1", 0))
+            occupier.listen()
+            occupied_port = occupier.getsockname()[1]
+            self.addCleanup(self.stop_daemons)
+            completed = self.run_cli("daemon", "start", "--port", str(occupied_port))
+        self.assertEqual(completed.returncode, 1)
+        self.assertIn("daemon.log의 마지막 줄", completed.stderr)
+        self.assertIn("서버를 열 수 없습니다", completed.stderr)
+
+    def test_start_rejects_invalid_log_settings(self):
+        self.addCleanup(self.stop_daemons)
+        for max_bytes, backup_count in ((0, 3), ("abc", 3), (1024, 0), (1024, "abc")):
+            with self.subTest(max_bytes=max_bytes, backup_count=backup_count):
+                self.write_log_settings(max_bytes, backup_count)
+                completed = self.run_cli("daemon", "start", "--port", "0")
+                self.assertEqual(completed.returncode, 1)
+                self.assertRegex(completed.stderr, "log_max_bytes|log_backup_count")
+                self.assertIsNone(self.read_daemon_info())
+
+
+class HandleErrorTest(unittest.TestCase):
+    def test_handle_error_logs_traceback(self):
+        config_dir = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, config_dir, ignore_errors=True)
+        server = daemon.MonitorServer(0, config_dir)
+        self.addCleanup(server.server_close)
+        handler = daemon.ByteSizeRotatingFileHandler(
+            config_dir / "daemon.log", maxBytes=1024 * 1024, backupCount=1, encoding="utf-8"
+        )
+        daemon.LOGGER.addHandler(handler)
+        self.addCleanup(handler.close)
+        self.addCleanup(daemon.LOGGER.removeHandler, handler)
+
+        try:
+            raise ValueError("터진 이유")
+        except ValueError:
+            server.handle_error(None, ("127.0.0.1", 1))
+
+        log_text = (config_dir / "daemon.log").read_text(encoding="utf-8")
+        self.assertIn("Traceback", log_text)
+        self.assertIn("ValueError: 터진 이유", log_text)
+        self.assertIn("127.0.0.1", log_text)
+
+
+class ByteSizeRotatingFileHandlerTest(unittest.TestCase):
+    MAX_BYTES = 200
+    BACKUP_COUNT = 2
+
+    def test_measures_korean_lines_in_bytes(self):
+        config_dir = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, config_dir, ignore_errors=True)
+        logger = logging.getLogger("harness_monitor.test.byte_size")
+        logger.propagate = False
+        handler = daemon.ByteSizeRotatingFileHandler(
+            config_dir / "daemon.log", maxBytes=self.MAX_BYTES, backupCount=self.BACKUP_COUNT, encoding="utf-8"
+        )
+        logger.addHandler(handler)
+        self.addCleanup(logger.removeHandler, handler)
+        self.addCleanup(handler.close)
+
+        for number in range(40):
+            logger.warning("한국어로 쓴 로그 줄 %s번", number)
+
+        log_files = sorted(config_dir.iterdir())
+        self.assertEqual([path.name for path in log_files], ["daemon.log", "daemon.log.1", "daemon.log.2"])
+        for path in log_files:
+            with self.subTest(path=path.name):
+                self.assertLessEqual(path.stat().st_size, self.MAX_BYTES)
 
 
 class IsMonitorDaemonCommandTest(unittest.TestCase):
