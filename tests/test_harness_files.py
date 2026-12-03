@@ -1,10 +1,11 @@
 import datetime
+import functools
 import tempfile
 import unittest
 from pathlib import Path
 
 import support
-from harness_monitor import harness_files
+from harness_monitor import harness_files, processes
 
 NOW = datetime.datetime(2026, 12, 3, 2, 0, 0)
 
@@ -228,6 +229,84 @@ class SessionAndRequirementTest(HarnessFilesTestCase):
         cycle = support.make_cycle(harness, "coupon")
         (cycle / "brief.md").write_text("# 브리프\n\n## 옵션\n", encoding="utf-8")
         self.assertIsNone(harness_files.read_requirement_line(cycle))
+
+
+class SessionStateTest(support.MonitorTestCase):
+    """하네스 `cycle`의 `session_state()`와 같은 판단."""
+
+    def setUp(self):
+        super().setUp()
+        self.living_pid = self.spawn_sleeper()
+        self.ended_pid = self.find_ended_pid()
+        self.is_claude_running = functools.partial(
+            processes.is_claude_running, is_claude_command=lambda command_name: True
+        )
+
+    def entry(self, event, pid, **fields):
+        return support.activity_entry(NOW, event, pid=pid, **fields)
+
+    def find_state(self, entries):
+        return harness_files.find_session_state(entries, self.is_claude_running)
+
+    def assert_state(self, entries, expected_state):
+        state, last_entry = self.find_state(entries)
+        self.assertEqual(state, expected_state)
+        self.assertIs(last_entry, entries[-1])
+
+    def test_no_record(self):
+        auth_notification = self.entry("notification", self.living_pid, detail="auth_success")
+        self.assertEqual(self.find_state([]), ("기록 없음", None))
+        self.assertEqual(self.find_state([auth_notification]), ("기록 없음", None))
+
+    def test_working_events(self):
+        for event in ("turn_start", "tool", "blocked", "agent_start", "agent_stop", "session_start"):
+            with self.subTest(event=event):
+                self.assert_state([self.entry(event, self.living_pid)], "일하는 중")
+
+    def test_human_turn(self):
+        self.assert_state([self.entry("turn_end", self.living_pid)], "사람 차례")
+
+    def test_waiting_notifications(self):
+        cases = [("permission_prompt", "권한 대기"), ("idle_prompt", "입력 대기"), ("elicitation_dialog", "입력 대기")]
+        for detail, expected_state in cases:
+            with self.subTest(detail=detail):
+                self.assert_state([self.entry("notification", self.living_pid, detail=detail)], expected_state)
+
+    def test_other_notification_is_skipped(self):
+        turn_end = self.entry("turn_end", self.living_pid)
+        auth_notification = self.entry("notification", self.living_pid, detail="auth_success")
+        state, last_entry = self.find_state([turn_end, auth_notification])
+        self.assertEqual(state, "사람 차례")
+        self.assertIs(last_entry, turn_end)
+
+    def test_api_error(self):
+        self.assert_state([self.entry("turn_error", self.living_pid)], "API 오류")
+
+    def test_session_end_even_if_process_ended(self):
+        self.assert_state([self.entry("session_end", self.ended_pid)], "세션 끝남")
+
+    def test_crashed_when_process_ended(self):
+        self.assert_state([self.entry("turn_start", self.ended_pid)], "비정상 종료")
+
+    @unittest.skipUnless(Path("/proc/self/comm").exists(), "/proc이 없으면 프로세스 이름을 보지 않는다")
+    def test_crashed_when_living_process_is_not_claude(self):
+        entries = [self.entry("turn_start", self.living_pid)]
+        state, _ = harness_files.find_session_state(entries, processes.is_claude_running)
+        self.assertEqual(state, "비정상 종료")
+
+    def test_unknown_without_valid_pid(self):
+        null_pid_entry = self.entry("turn_start", None)
+        null_pid_entry["pid"] = None
+        cases = {
+            "pid 키 없음": self.entry("turn_start", None),
+            "null": null_pid_entry,
+            "문자열": self.entry("turn_start", str(self.living_pid)),
+            "0": self.entry("turn_start", 0),
+            "true": self.entry("turn_start", True),
+        }
+        for case_name, entry in cases.items():
+            with self.subTest(case=case_name):
+                self.assert_state([entry], "알 수 없음")
 
 
 if __name__ == "__main__":

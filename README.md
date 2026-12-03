@@ -2,7 +2,7 @@
 
 여러 개발자 하네스가 지금 무엇을 하고 있는지 보여 주는 상태 관리 프로그램입니다.
 
-지켜볼 하네스 폴더를 등록하면, `harness-monitor ps`가 `docker ps`처럼 작업 사이클 하나를 한 줄로 보여 줍니다. 하네스 이름, 사이클, 작업, 단계, 회차, 상태, 피드백 횟수, 실행 중인 에이전트, 마지막 활동이 나옵니다. 데몬을 띄우면 같은 내용을 웹 대시보드와 JSON API로도 봅니다. 상태가 "작성 중"이나 "검토 대기"인데 활동이 오래 없는 사이클은 "멈춘 듯"으로 표시합니다.
+지켜볼 하네스 폴더를 등록하면, `harness-monitor ps`가 `docker ps`처럼 작업 사이클 하나를 한 줄로 보여 줍니다. 하네스 이름, 사이클, 작업, 단계, 회차, 상태, 세션, 피드백 횟수, 실행 중인 에이전트, 마지막 활동이 나옵니다. 세션 칸은 하네스 훅이 남긴 기록으로 판단한 Claude Code 세션의 상태(일하는 중, 사람 차례, 권한 대기, 비정상 종료 등)를 보여 줍니다. 데몬을 띄우면 같은 내용을 웹 대시보드와 JSON API로도 봅니다.
 
 하네스의 파일은 읽기만 합니다. 사이클을 시작하거나 멈추는 일은 각 하네스의 `./cycle`이 합니다.
 
@@ -77,7 +77,7 @@ harness-monitor [--config-dir 폴더] <명령>
   ps [-a|--all] [--json]                     사이클마다 한 줄
   show <하네스> [<사이클>] [--json]          하네스 하나 또는 사이클 하나를 자세히
   watch [-a|--all] [-n 초] [--count 횟수]    ps를 주기적으로 새로 고침
-  config [--port N] [--stall-minutes N]      설정 보기와 바꾸기
+  config [--port N]                          설정 보기와 바꾸기
   daemon start|stop|status|run [--port N]    데몬
 ```
 
@@ -88,15 +88,16 @@ harness-monitor [--config-dir 폴더] <명령>
 ### `ps`
 
 ```
-하네스       사이클                  작업  단계  회차  상태     피드백  에이전트         마지막 활동
-개발자 펭귄  harness-status-monitor  실행  구현  1 v1  작성 중  0/0     execution-agent  02:10:31 12초 전 execution-agent Bash python3 -m unittest
-개발자 곰    -                       -     -     -     쉬는 중  -       -                -
+하네스       사이클                  작업  단계  회차  상태       세션       피드백  에이전트         마지막 활동
+개발자 펭귄  harness-status-monitor  실행  구현  1 v1  작성 중    일하는 중  0/0     execution-agent  02:10:31 12초 전 execution-agent Bash python3 -m unittest
+개발자 펭귄  coupon-discount         설계  -     1 v1  검토 대기  사람 차례  1/0     -                02:08:10 2분 전 개발자 턴 끝
+개발자 곰    -                       -     -     -     쉬는 중    -          -       -                -
 
 데몬 http://127.0.0.1:8765/ 에서 받음
 ```
 
 - 등록한 하네스마다 진행 중인 사이클 하나가 한 줄입니다. `-a`이면 끝난 사이클(`완료`, `중지`)도 나옵니다.
-- 진행 중인 사이클이 없는 하네스는 사이클 칸 `-`, 상태 칸 `쉬는 중`인 한 줄로 나옵니다.
+- 진행 중인 사이클이 없는 하네스는 사이클 칸과 세션 칸 `-`, 상태 칸 `쉬는 중`인 한 줄로 나옵니다.
 - 폴더를 읽지 못한 하네스는 상태 칸에 `오류: <이유>`가 나옵니다.
 
 | 칸 | 내용 |
@@ -105,17 +106,32 @@ harness-monitor [--config-dir 폴더] <명령>
 | 사이클 | 사이클 이름(`cycles/` 아래 폴더 이름) |
 | 작업, 단계 | `record.md` 현재 위치의 작업과 단계 |
 | 회차 | 회차와 버전. 예: `1 v1` |
-| 상태 | `준비`, `작성 중`, `검토 대기`, `사람 대기`, `완료`, `중지`. 멈춘 듯하면 `작성 중 (멈춘 듯)` |
+| 상태 | `record.md`의 상태: `준비`, `작성 중`, `검토 대기`, `사람 대기`, `완료`, `중지` |
+| 세션 | Claude Code 세션의 상태. 아래 "세션 상태 판단 기준" |
 | 피드백 | 이번 회차의 피드백 횟수 `개발자/사람`. 예: `0/0` |
 | 에이전트 | 실행 중인 에이전트 종류를 쉼표로. 없으면 `-` |
-| 마지막 활동 | `시각 경과 전 에이전트 도구 대상`. 시각은 오늘이면 `HH:MM:SS`, 아니면 `MM-DD HH:MM`. 에이전트 시작과 끝, 막힌 도구 호출은 `시작`, `끝`, `막힘`을 붙인다 |
+| 마지막 활동 | `시각 경과 전 에이전트 도구 대상`. 시각은 오늘이면 `HH:MM:SS`, 아니면 `MM-DD HH:MM`. 도구 호출이 아닌 기록은 `세션 시작`, `세션 끝`, `턴 시작`, `턴 끝`, `API 오류`, `알림`, `시작`(에이전트), `끝`(에이전트), `막힘`과 그 기록의 `detail`을 붙인다. 예: `개발자 알림 permission_prompt` |
 
-줄이 터미널 폭(`COLUMNS` 또는 터미널 크기, 알 수 없으면 80)을 넘으면 마지막 활동 칸을 잘라 `…`을 붙입니다. 한글은 두 칸으로 셉니다.
+마지막 활동의 경과 시간은 훅이 남긴 시간대 없는 지역 시각을 모니터가 도는 기계의 지금 시각과 비교한 값입니다. 모니터와 하네스가 같은 기계에서 돈다고 봅니다.
+
+출력이 터미널이면, 줄이 터미널 폭(`COLUMNS` 또는 터미널 크기)을 넘을 때 마지막 활동 칸을 잘라 `…`을 붙입니다. 한글은 두 칸으로 셉니다. 마지막 활동 앞의 칸들만으로 폭을 넘으면 마지막 활동 칸에는 `…`만 남고 줄은 폭을 넘습니다. 파이프나 파일로 보내면(`ps | less`, `ps > 파일`) `COLUMNS`가 있어도 자르지 않습니다. `list`, `show`, `watch`의 표도 같습니다.
 
 ### `show`
 
 - `show <하네스>`: 표시 이름, 경로, 이름, 오류, 끝난 사이클을 포함한 사이클 표(`ps`와 같은 칸).
-- `show <하네스> <사이클>`: 요구사항 한 줄(`brief.md`), 대상 저장소와 브랜치, 검토 모드, 검사 명령, 위치(작업, 단계, 회차, 버전, 피드백 `개발자 N/5, 사람 N/5`), 상태, 마지막 활동, `--here`로 연결된 세션 ID, 실행 중인 에이전트와 시작 시각, 최근 행동 10개, 이력 마지막 10줄.
+- `show <하네스> <사이클>`: 요구사항 한 줄(`brief.md`), 대상 저장소와 브랜치, 검토 모드, 검사 명령, 위치(작업, 단계, 회차, 버전, 피드백 `개발자 N/5, 사람 N/5`), 상태, 세션, 마지막 활동, `--here`로 연결된 세션 ID, 실행 중인 에이전트와 시작 시각, 최근 행동 10개, 이력 마지막 10줄.
+
+`show <하네스> <사이클>`의 `세션:` 줄은 세션 상태와 그 근거입니다.
+
+```
+세션: 일하는 중 (프로세스 996003, 02:10:53 기록 기준)
+세션: 알 수 없음 (02:10:53 기록 기준, 프로세스 ID 없음)
+세션: 기록 없음
+```
+
+- 프로세스는 판단에 쓴 기록의 Claude Code 프로세스 ID이고, 시각은 그 기록의 시각입니다(오늘이면 `HH:MM:SS`, 아니면 `MM-DD HH:MM`).
+- 세션 상태가 알 수 없음이면 기록의 `pid` 값이 무엇이든 `프로세스 ID 없음`으로 나옵니다.
+- `--here 세션 ID:` 줄은 `--here`로 연결된 세션 ID(사이클 폴더의 `session` 파일)입니다. 세션 상태와는 따로 읽는 값입니다.
 
 ### `watch`
 
@@ -127,7 +143,20 @@ harness-monitor [--config-dir 폴더] <명령>
 
 ## 웹 대시보드와 API
 
-데몬이 떠 있으면 `daemon status`의 주소(`http://127.0.0.1:<port>/`)를 브라우저로 엽니다. 대시보드는 3초마다 `/api/status`를 받아 `ps`와 같은 칸의 표를 다시 그립니다. "끝난 사이클 포함" 체크박스, 마지막 갱신 시각, 데몬 응답 실패 표시가 있고, 멈춘 듯한 사이클 줄과 오류가 있는 하네스 줄은 색으로 구분합니다.
+데몬이 떠 있으면 `daemon status`의 주소(`http://127.0.0.1:<port>/`)를 브라우저로 엽니다. 대시보드는 3초마다 `/api/status`를 받아 `ps`와 같은 칸의 표를 다시 그립니다. "끝난 사이클 포함" 체크박스, 마지막 갱신 시각, 데몬 응답 실패 표시가 있습니다.
+
+세션 칸은 첫 줄에 세션 상태, 그 아래 작은 회색 글로 근거(`프로세스 996003 · 02:10:53`)를 보여 줍니다. 알 수 없음이면 근거가 `프로세스 ID 없음 · <시각>`이고, 기록 없음이면 근거 줄이 없습니다.
+
+진행 중인 사이클의 줄은 세션 상태에 따라, 하네스 줄은 오류가 있으면 색으로 구분합니다. 표 위의 범례가 이 네 가지를 보여 줍니다.
+
+| 줄 | 색 |
+|---|---|
+| 세션이 비정상 종료인 사이클 | 빨강. 세션 칸은 굵게 |
+| 세션이 권한 대기나 입력 대기인 사이클 | 노랑 |
+| 세션이 사람 차례인 사이클 | 파랑 |
+| 오류가 있는 하네스 | 연한 빨강 |
+
+끝난 사이클(`완료`, `중지`)은 세션 상태와 상관없이 색을 넣지 않습니다. `--here`로 연 세션은 사이클이 끝난 뒤에도 살아 있어 계속 사람 차례로 나오기 때문입니다.
 
 API는 모두 `GET`이고 응답은 `application/json; charset=utf-8`입니다.
 
@@ -147,7 +176,6 @@ API는 모두 `GET`이고 응답은 `application/json; charset=utf-8`입니다.
 {
   "generated_at": "2026-12-03T01:50:00",
   "source": "daemon",
-  "stall_minutes": 10,
   "include_finished": false,
   "harnesses": [
     {
@@ -162,9 +190,9 @@ API는 모두 `GET`이고 응답은 `application/json; charset=utf-8`입니다.
           "feedback": {"developer": 0, "human": 0},
           "is_finished": false,
           "running_agents": [{"agent": "design-agent", "agent_id": "ae33a2f73604f229f", "since": "2026-12-03T01:43:01"}],
-          "last_activity": {"time": "2026-12-03T01:43:06", "agent": "design-agent", "event": "tool", "tool": "Bash", "target": "cat cycles/..."},
+          "last_activity": {"time": "2026-12-03T01:43:06", "agent": "design-agent", "event": "tool", "tool": "Bash", "target": "cat cycles/...", "detail": null},
           "idle_seconds": 414,
-          "is_stalled": false,
+          "session": {"state": "일하는 중", "pid": 996003, "time": "2026-12-03T01:43:06", "event": "tool", "detail": null, "session_id": "f18f1e57-5f5c-4791-aed7-6282a37a19d3"},
           "session_id": null,
           "options": {"시작일": "2026-12-03", "대상 저장소": "workspace/harness-monitor", "브랜치": "feature/harness-status-monitor"}
         }
@@ -180,26 +208,55 @@ API는 모두 `GET`이고 응답은 `application/json; charset=utf-8`입니다.
 | `feedback` | 피드백 횟수. 읽지 못하면 `null` |
 | `is_finished` | 상태가 `완료`나 `중지`이면 `true` |
 | `running_agents` | `agent_start`가 있고 `agent_stop`이 없는 에이전트. 끝난 사이클은 빈 목록 |
-| `last_activity` | `activity.log`의 마지막 항목과 `record.md` 수정 시각 중 늦은 것. `record.md`가 늦으면 `event`가 `"record"`, `target`이 `"record.md 수정"`. 둘 다 없으면 `null` |
+| `last_activity` | `activity.log`의 마지막 항목과 `record.md` 수정 시각 중 늦은 것. 필드는 `time`, `agent`, `event`, `tool`, `target`, `detail`이고 항목에 없는 필드는 `null`. `record.md`가 늦으면 `event`가 `"record"`, `target`이 `"record.md 수정"`. 둘 다 없으면 `null` |
 | `idle_seconds` | 마지막 활동부터 지난 초. 활동 시각이 미래이면 0, 활동이 없으면 `null` |
-| `is_stalled` | 아래 "멈춘 듯" 판단 |
-| `session_id` | `session` 파일의 세션 ID. 없으면 `null` |
+| `session` | 세션 상태와 근거. 아래 표 |
+| `session_id` | `--here`로 연결된 세션 ID(`session` 파일). 없으면 `null` |
 | `options` | `record.md` 옵션. 키는 한국어 그대로 |
+
+| `session` 필드 | 값 |
+|---|---|
+| `state` | 세션 상태. 아래 "세션 상태 판단 기준"의 아홉 가지 중 하나. 사이클 상태(`완료`, `중지` 포함)와 상관없이 판단한다 |
+| `pid`, `time`, `event`, `detail`, `session_id` | 판단에 쓴 기록의 값. `pid`는 기록에 적힌 값이다(알 수 없음이면 `null`이거나 기록에 있던 잘못된 값). 기록 없음이면 모두 `null` |
+
+`session.session_id`는 판단에 쓴 기록을 남긴 Claude Code 세션의 ID이고, 사이클 값의 `session_id`는 `--here`로 연결된 세션의 ID입니다. 둘은 서로 다른 값이고, 같은 세션을 가리킬 수도 다른 세션을 가리킬 수도 있습니다.
 
 하네스 값에서 `error`는 폴더를 읽지 못한 이유이고, 이때 `cycles`는 빈 목록입니다. 하네스 하나의 오류는 다른 하네스의 결과를 막지 않습니다.
 
 사이클 자세히(`/api/cycle`)는 사이클 값에 `harness`(`path`, `title`), `requirement`(요구사항 한 줄, 없으면 `null`), `history`(이력 마지막 10줄: `time`, `task`, `version`, `action`, `actor`, `content`), `recent_actions`(`activity.log`의 `tool`, `blocked` 항목 마지막 10개)를 더합니다.
 
-## "멈춘 듯" 판단 기준
+## 세션 상태 판단 기준
 
-아래가 모두 참이면 `is_stalled`가 `true`이고, `ps` 상태 칸에 `(멈춘 듯)`이 붙고 대시보드에서 그 줄이 강조됩니다.
+세션 칸과 `session.state`는 하네스의 훅(`.claude/hooks/cycle-activity.py`)이 `activity.log`에 남긴 마지막 기록으로 판단합니다. 기록 사이의 시간으로는 판단하지 않습니다. 모델이 생각하거나 긴 글을 만드는 동안에는 몇 분씩 기록이 없을 수 있기 때문입니다. 기준은 하네스 `cycle`의 `session_state()`와 같고, 상태 이름도 `./cycle status`에 나오는 글과 같습니다. 끝난 사이클(`완료`, `중지`)도 같은 규칙으로 판단합니다.
 
-1. 상태가 `작성 중` 또는 `검토 대기`다. 이 두 상태는 에이전트나 개발자가 일하는 중이라 활동이 계속 남는다. `사람 대기`, `준비`, `완료`, `중지`는 판단하지 않는다.
-2. 마지막 활동이 있고, 그 뒤로 멈춤 기준 시간(`stall_minutes`, 기본 10분) 이상 지났다.
+| 세션 | 마지막 기록 |
+|---|---|
+| 일하는 중 | 세션 시작, 턴 시작, 도구 호출, 막힌 도구 호출, 에이전트 시작과 끝 |
+| 사람 차례 | 턴 끝. 개발자가 답을 마쳐, 사람이 질문에 답하거나 다음 지시를 줄 차례 |
+| 권한 대기 | `permission_prompt` 알림 |
+| 입력 대기 | `idle_prompt`, `elicitation_dialog` 알림 |
+| API 오류 | API 오류로 턴이 끝남 |
+| 세션 끝남 | 세션이 닫힘 |
+| 비정상 종료 | 세션이 닫힌 기록 없이, 기록에 남은 Claude Code 프로세스가 사라짐(강제 종료 등) |
+| 알 수 없음 | 마지막 기록에 Claude Code 프로세스 ID가 없음 |
+| 기록 없음 | `activity.log`가 없거나 판단에 쓸 기록이 없음 |
 
-활동 시각은 하네스의 훅이 남긴 시간대 없는 지역 시각이고, 모니터가 도는 기계의 지금 시각과 비교합니다. 모니터와 하네스가 같은 기계에서 돈다고 봅니다.
+판단 순서:
 
-세션이 비정상으로 끝나 `agent_stop`이 남지 않은 에이전트는 계속 실행 중으로 보입니다. 사이클이 진행 중이면 활동이 끊겨 "멈춘 듯"으로 드러나고, 끝난 사이클에서는 실행 중인 에이전트를 비웁니다.
+1. 위 표에 없는 알림(`auth_success` 등)은 건너뛴다. 남은 기록이 없으면 기록 없음.
+2. 남은 기록 중 마지막 것을 본다. 세션 끝 기록이면 세션 끝남.
+3. 그 기록에 프로세스 ID(`pid`, 양의 정수)가 없으면 알 수 없음.
+4. 그 프로세스가 살아 있는 Claude Code가 아니면 비정상 종료.
+5. 턴 끝이면 사람 차례, 권한 대기나 입력 대기 알림이면 그 상태, 턴 오류면 API 오류, 그 밖은 일하는 중.
+
+프로세스 확인은 기록된 pid에 시그널 0을 보내 프로세스가 있는지 보고, `/proc/<pid>/comm`이 있으면 그 내용에 `claude`가 들어 있어야 Claude Code로 봅니다. `/proc`이 없는 운영체제(macOS)에서는 살아 있는지만 봅니다. 다른 사용자의 프로세스는 살아 있는 Claude Code로 봅니다. 모니터와 Claude Code가 같은 기계에서 같은 사용자로 돈다고 봅니다.
+
+알아 둘 점:
+
+- 사람이 Esc로 턴을 끊으면 Claude Code가 턴의 끝을 알리지 않아, 다음 입력이나 알림이 올 때까지 일하는 중으로 보입니다.
+- 세션이 비정상으로 끝나 `agent_stop`이 남지 않은 에이전트는 진행 중인 사이클에서 계속 실행 중으로 나옵니다. 이때 세션 칸이 비정상 종료로 드러납니다. 끝난 사이클에서는 실행 중인 에이전트를 비웁니다.
+- 기록된 pid를 다른 Claude Code 프로세스가 다시 쓰면 끝난 세션이 살아 있는 것으로 보입니다. 좀비가 된 Claude Code 프로세스도 살아 있는 것으로 봅니다. 하네스 `cycle`과 같은 한계입니다.
+- 프로세스 ID가 없는 옛 형식의 기록이 마지막이면 알 수 없음입니다.
 
 ## 설정 폴더와 파일
 
@@ -213,17 +270,16 @@ API는 모두 `GET`이고 응답은 `application/json; charset=utf-8`입니다.
 
 | 파일 | 내용 | 쓰는 쪽 |
 |---|---|---|
-| `config.json` | `{"port": 8765, "stall_minutes": 10, "harnesses": ["/절대/경로", ...]}`. 없는 키는 기본값 | `add`, `remove`, `config` |
+| `config.json` | `{"port": 8765, "harnesses": ["/절대/경로", ...]}`. 없는 키는 기본값. 모르는 키는 읽을 때 무시하고, 다음에 설정을 쓸 때 파일에서 빠진다 | `add`, `remove`, `config` |
 | `daemon.json` | `{"pid", "host", "port", "started_at", "config_dir"}`. 데몬이 실제로 연 포트 | 데몬. 끝날 때 지운다 |
 | `daemon.log` | 데몬의 stdout, stderr와 요청 로그 | 데몬 |
 
 ```bash
 harness-monitor config                      # 설정 보기
-harness-monitor config --stall-minutes 5    # 멈춤 기준 시간(분)
 harness-monitor config --port 9000          # 데몬 포트
 ```
 
-데몬은 요청마다 `config.json`을 다시 읽습니다. 하네스 등록, 등록 빼기, 멈춤 기준 시간은 데몬을 다시 띄우지 않아도 다음 요청부터 반영됩니다. 포트는 `daemon stop` 뒤 `daemon start`로 다시 띄워야 반영됩니다. `config.json`은 임시 파일에 쓴 뒤 바꿔 넣으므로 데몬이 쓰는 도중의 파일을 읽지 않습니다.
+데몬은 요청마다 `config.json`을 다시 읽습니다. 하네스 등록과 등록 빼기는 데몬을 다시 띄우지 않아도 다음 요청부터 반영됩니다. 포트는 `daemon stop` 뒤 `daemon start`로 다시 띄워야 반영됩니다. `config.json`은 임시 파일에 쓴 뒤 바꿔 넣으므로 데몬이 쓰는 도중의 파일을 읽지 않습니다.
 
 ## 읽는 하네스 파일
 
@@ -233,19 +289,22 @@ harness-monitor config --port 9000          # 데몬 포트
 |---|---|
 | `harness.local.md` | `- 이름: <이름>` 줄 |
 | `cycles/<사이클>/record.md` | 옵션, 현재 위치, 이력. `record.md`가 있는 폴더가 사이클이다 |
-| `cycles/<사이클>/activity.log` | 한 줄에 JSON 하나인 활동 기록. JSON으로 읽히지 않는 줄(훅이 쓰는 중인 마지막 줄 등)과 `time`이나 `event`가 없는 줄은 건너뛴다 |
+| `cycles/<사이클>/activity.log` | 한 줄에 JSON 하나인 활동 기록. `time`, `event`, `agent`, `agent_id`, `tool`, `target`, `detail`, `session_id`, `pid`를 읽는다. JSON으로 읽히지 않는 줄(훅이 쓰는 중인 마지막 줄 등)과 `time`이나 `event`가 없는 줄은 건너뛴다 |
 | `cycles/<사이클>/session` | `--here`로 연결된 세션 ID |
 | `cycles/<사이클>/brief.md` | `## 요구사항` 다음 첫 줄 |
 
-하네스 파일의 형식에 기대는 코드는 `harness_monitor/harness_files.py`에만 있습니다. 하네스의 형식이 바뀌면 이 파일을 고칩니다.
+하네스 밖에서는 세션 상태를 판단하려고 `activity.log`에 기록된 pid의 `/proc/<pid>/comm`을 읽기만 합니다.
+
+하네스 파일의 형식과 세션 상태 판단 규칙에 기대는 코드는 `harness_monitor/harness_files.py`와 `harness_monitor/processes.py`에만 있습니다. 하네스의 형식이나 규칙이 바뀌면 이 두 파일을 고칩니다.
 
 ## 코드 구성
 
 ```
 harness-monitor              실행 파일
 harness_monitor/
-  harness_files.py           하네스 파일 읽기
-  snapshot.py                하네스들의 상태를 JSON 값으로 모으기, 멈춤 판단
+  harness_files.py           하네스 파일 읽기, 세션 상태 판단
+  processes.py               기록된 프로세스가 살아 있는 Claude Code인지 확인
+  snapshot.py                하네스들의 상태를 JSON 값으로 모으기
   config.py                  설정 폴더, config.json과 daemon.json
   daemon.py                  HTTP 서버, 데몬 시작, 중지, 상태 확인
   dashboard.html             웹 대시보드
@@ -261,4 +320,4 @@ tests/                       unittest 테스트와 도우미(support.py)
 python3 -m unittest discover -s tests
 ```
 
-테스트는 임시 폴더에 가짜 하네스와 설정 폴더를 만들고, 자식 프로세스의 `HOME`과 `HARNESS_MONITOR_HOME`도 임시 폴더로 둡니다. 사용자의 `~/.harness-monitor`와 데몬에 닿지 않습니다. 데몬 테스트는 `--port 0`으로 빈 포트를 쓰고, 끝나면 띄운 데몬을 모두 끝냅니다. 응답하지 않는 데몬 테스트는 Linux에서만 돌고, `daemon stop`의 5초 대기 때문에 몇 초 걸립니다.
+테스트는 임시 폴더에 가짜 하네스와 설정 폴더를 만들고, 자식 프로세스의 `HOME`과 `HARNESS_MONITOR_HOME`도 임시 폴더로 둡니다. 사용자의 `~/.harness-monitor`와 데몬에 닿지 않습니다. 데몬 테스트는 `--port 0`으로 빈 포트를 쓰고, 끝나면 띄운 데몬을 모두 끝냅니다. 세션 상태 테스트는 `sleep`하는 Python 프로세스를 직접 띄우고(일부는 `claude`라는 이름의 심볼릭 링크로 띄워 Claude Code로 보이게 함), 테스트가 끝날 때 모두 끝냅니다. 터미널 출력의 자르기 테스트는 가상 터미널(pty)을 씁니다. 응답하지 않는 데몬 테스트는 Linux에서만 돌고, `daemon stop`의 5초 대기 때문에 몇 초 걸립니다.

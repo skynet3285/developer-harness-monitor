@@ -35,13 +35,22 @@ class ResolveConfigDirTest(ConfigTestCase):
 
 class LoadAndSaveConfigTest(ConfigTestCase):
     def test_defaults_without_file(self):
-        self.assertEqual(config.load_config(self.config_dir), {"port": 8765, "stall_minutes": 10, "harnesses": []})
+        self.assertEqual(config.load_config(self.config_dir), {"port": 8765, "harnesses": []})
         self.assertFalse(self.config_dir.exists())
 
     def test_missing_keys_use_defaults(self):
         self.config_dir.mkdir()
-        (self.config_dir / "config.json").write_text('{"stall_minutes": 5}', encoding="utf-8")
-        self.assertEqual(config.load_config(self.config_dir), {"port": 8765, "stall_minutes": 5, "harnesses": []})
+        (self.config_dir / "config.json").write_text('{"port": 9000}', encoding="utf-8")
+        self.assertEqual(config.load_config(self.config_dir), {"port": 9000, "harnesses": []})
+
+    def test_unknown_keys_are_dropped(self):
+        self.config_dir.mkdir()
+        config_file = self.config_dir / "config.json"
+        config_file.write_text('{"stall_minutes": 5, "harnesses": ["/하네스"]}', encoding="utf-8")
+        loaded = config.load_config(self.config_dir)
+        self.assertEqual(loaded, {"port": 8765, "harnesses": ["/하네스"]})
+        config.save_config(self.config_dir, loaded)
+        self.assertNotIn("stall_minutes", json.loads(config_file.read_text(encoding="utf-8")))
 
     def test_broken_file(self):
         self.config_dir.mkdir()
@@ -50,7 +59,7 @@ class LoadAndSaveConfigTest(ConfigTestCase):
             config.load_config(self.config_dir)
 
     def test_save_then_load(self):
-        saved = {"port": 9000, "stall_minutes": 3, "harnesses": ["/한글/경로"]}
+        saved = {"port": 9000, "harnesses": ["/한글/경로"]}
         config.save_config(self.config_dir, saved)
         self.assertEqual(config.load_config(self.config_dir), saved)
         self.assertEqual(json.loads((self.config_dir / "config.json").read_text(encoding="utf-8")), saved)

@@ -35,11 +35,17 @@ COLUMN_GAP = "  "
 ELLIPSIS = "…"
 EMPTY_CELL = "-"
 IDLE_STATE = "쉬는 중"
-STALLED_SUFFIX = " (멈춘 듯)"
-PS_HEADERS = ["하네스", "사이클", "작업", "단계", "회차", "상태", "피드백", "에이전트", "마지막 활동"]
+PS_HEADERS = ["하네스", "사이클", "작업", "단계", "회차", "상태", "세션", "피드백", "에이전트", "마지막 활동"]
 LIST_HEADERS = ["하네스", "경로", "진행 중인 사이클"]
 HISTORY_HEADERS = ["시각", "작업", "버전", "일", "누가", "내용"]
+SECTION_INDENT = "  "
 EVENT_LABELS = {
+    harness_files.EVENT_SESSION_START: "세션 시작",
+    harness_files.EVENT_SESSION_END: "세션 끝",
+    harness_files.EVENT_TURN_START: "턴 시작",
+    harness_files.EVENT_TURN_END: "턴 끝",
+    harness_files.EVENT_TURN_ERROR: "API 오류",
+    harness_files.EVENT_NOTIFICATION: "알림",
     harness_files.EVENT_AGENT_START: "시작",
     harness_files.EVENT_AGENT_STOP: "끝",
     harness_files.EVENT_BLOCKED: "막힘",
@@ -125,11 +131,7 @@ def load_status(config_dir: Path, include_finished: bool) -> Tuple[dict, Optiona
     def build_locally() -> dict:
         settings = config.load_config(config_dir)
         return snapshot.build_status(
-            settings["harnesses"],
-            settings["stall_minutes"],
-            datetime.datetime.now(),
-            include_finished=include_finished,
-            source="local",
+            settings["harnesses"], datetime.datetime.now(), include_finished=include_finished, source="local"
         )
 
     api_path = "/api/status?all=1" if include_finished else "/api/status"
@@ -140,9 +142,7 @@ def load_harness_detail(config_dir: Path, spec: str) -> Tuple[dict, Optional[int
     def build_locally() -> dict:
         settings = config.load_config(config_dir)
         harness_path = snapshot.select_harness_path(settings["harnesses"], spec)
-        return snapshot.build_harness(
-            harness_path, settings["stall_minutes"], datetime.datetime.now(), include_finished=True
-        )
+        return snapshot.build_harness(harness_path, datetime.datetime.now(), include_finished=True)
 
     api_path = "/api/harness?" + urlencode({"harness": spec_for_daemon(spec)})
     return load_view(config_dir, api_path, build_locally)
@@ -152,7 +152,7 @@ def load_cycle_detail(config_dir: Path, spec: str, cycle_name: str) -> Tuple[dic
     def build_locally() -> dict:
         settings = config.load_config(config_dir)
         harness_path = snapshot.select_harness_path(settings["harnesses"], spec)
-        return snapshot.build_cycle_detail(harness_path, cycle_name, settings["stall_minutes"], datetime.datetime.now())
+        return snapshot.build_cycle_detail(harness_path, cycle_name, datetime.datetime.now())
 
     api_path = "/api/cycle?" + urlencode({"harness": spec_for_daemon(spec), "cycle": cycle_name})
     return load_view(config_dir, api_path, build_locally)
@@ -185,19 +185,25 @@ def truncate_to_width(text: str, max_width: int) -> str:
     return "".join(kept_chars) + ELLIPSIS
 
 
-def format_table(rows: List[List[str]], terminal_width: int) -> List[str]:
-    """첫 줄이 머리글인 표. 줄이 터미널 폭을 넘으면 마지막 칸을 잘라 `…`을 붙인다."""
+def format_table(rows: List[List[str]], terminal_width: Optional[int]) -> List[str]:
+    """첫 줄이 머리글인 표. 줄이 `terminal_width`를 넘으면 마지막 칸을 잘라 `…`을 붙인다. None이면 자르지 않는다."""
     leading_column_count = len(rows[0]) - 1
     widths = [max(display_width(row[index]) for row in rows) for index in range(leading_column_count)]
     lines = []
     for row in rows:
         prefix = "".join(pad(cell, width) + COLUMN_GAP for cell, width in zip(row, widths))
-        available_width = max(terminal_width - display_width(prefix), display_width(ELLIPSIS))
-        lines.append(prefix + truncate_to_width(row[-1], available_width))
+        last_cell = row[-1]
+        if terminal_width is not None:
+            available_width = max(terminal_width - display_width(prefix), display_width(ELLIPSIS))
+            last_cell = truncate_to_width(last_cell, available_width)
+        lines.append(prefix + last_cell)
     return lines
 
 
-def terminal_columns() -> int:
+def terminal_columns() -> Optional[int]:
+    """표를 맞출 폭. 출력이 터미널이면 `COLUMNS` 또는 터미널 크기, 터미널이 아니면(파이프, 파일) None."""
+    if not sys.stdout.isatty():
+        return None
     return shutil.get_terminal_size().columns
 
 
@@ -223,8 +229,17 @@ def format_clock(time_text: str, now: datetime.datetime) -> str:
 
 
 def describe_event(entry: dict) -> str:
-    """`<agent> <tool> <target>`. 도구 호출이 아닌 항목은 `시작`, `끝`, `막힘` 같은 말을 붙인다."""
-    parts = [entry.get("agent"), entry.get("tool"), EVENT_LABELS.get(entry.get("event")), entry.get("target")]
+    """`<agent> <tool> <target>`. 도구 호출이 아닌 항목은 `턴 시작`, `알림` 같은 말과 `detail`을 붙인다.
+
+    예: `개발자 Bash ls`, `개발자 알림 permission_prompt`, `design-agent 시작`.
+    """
+    parts = [
+        entry.get("agent"),
+        entry.get("tool"),
+        EVENT_LABELS.get(entry.get("event")),
+        entry.get("detail"),
+        entry.get("target"),
+    ]
     return " ".join(part for part in parts if part)
 
 
@@ -240,8 +255,18 @@ def describe_last_activity(cycle: dict, now: datetime.datetime) -> str:
     return " ".join(part for part in parts if part)
 
 
-def describe_state(cycle: dict) -> str:
-    return cycle["state"] + (STALLED_SUFFIX if cycle["is_stalled"] else "")
+def describe_session(session: dict, now: datetime.datetime) -> str:
+    """`show`의 세션 줄. `일하는 중 (프로세스 996003, 02:10:53 기록 기준)`.
+
+    알 수 없음이면 기록의 pid 값이 무엇이든 `프로세스 ID 없음`이다. 기록 없음이면 상태만 쓴다.
+    """
+    state = session["state"]
+    if state == harness_files.SESSION_NO_RECORD:
+        return state
+    clock = format_clock(session["time"], now)
+    if state == harness_files.SESSION_UNKNOWN:
+        return f"{state} ({clock} 기록 기준, 프로세스 ID 없음)"
+    return f"{state} (프로세스 {session['pid']}, {clock} 기록 기준)"
 
 
 def describe_feedback(feedback: Optional[dict]) -> str:
@@ -262,7 +287,8 @@ def make_cycle_row(title: str, cycle: dict, now: datetime.datetime) -> List[str]
         cycle["task"],
         cycle["stage"],
         f"{cycle['round']} {cycle['version']}",
-        describe_state(cycle),
+        cycle["state"],
+        cycle["session"]["state"],
         describe_feedback(cycle["feedback"]),
         describe_running_agents(cycle),
         describe_last_activity(cycle, now),
@@ -410,7 +436,15 @@ def print_section(title: str, lines: List[str]) -> None:
     print()
     print(title)
     for line in lines or ["없음"]:
-        print(f"  {line}")
+        print(f"{SECTION_INDENT}{line}")
+
+
+def find_section_table_width() -> Optional[int]:
+    """`print_section` 안에 들여 쓰는 표의 폭. 터미널이 아니면 None."""
+    columns = terminal_columns()
+    if columns is None:
+        return None
+    return columns - display_width(SECTION_INDENT)
 
 
 def print_cycle_detail(detail: dict, daemon_port: Optional[int]) -> None:
@@ -428,9 +462,10 @@ def print_cycle_detail(detail: dict, daemon_port: Optional[int]) -> None:
     )
     print(f"검사 명령: {options.get(harness_files.OPTION_CHECK_COMMAND, EMPTY_CELL)}")
     print(f"위치: {describe_position(detail)}")
-    print(f"상태: {describe_state(detail)}")
+    print(f"상태: {detail['state']}")
+    print(f"세션: {describe_session(detail['session'], now)}")
     print(f"마지막 활동: {describe_last_activity(detail, now)}")
-    print(f"세션 ID: {detail['session_id'] or EMPTY_CELL}")
+    print(f"--here 세션 ID: {detail['session_id'] or EMPTY_CELL}")
     print_section("실행 중인 에이전트", [describe_running_agent(agent, now) for agent in detail["running_agents"]])
     print_section(
         "최근 행동",
@@ -440,7 +475,7 @@ def print_cycle_detail(detail: dict, daemon_port: Optional[int]) -> None:
         [row["time"], row["task"], row["version"], row["action"], row["actor"], row["content"]]
         for row in detail["history"]
     ]
-    history_lines = format_table(history_rows, terminal_columns() - 2) if detail["history"] else []
+    history_lines = format_table(history_rows, find_section_table_width()) if detail["history"] else []
     print_section("이력", history_lines)
     print()
     print(describe_source(daemon_port))
@@ -481,22 +516,13 @@ def run_config(args, config_dir: Path) -> int:
         if not 0 <= args.port <= MAX_PORT:
             raise UserInputError(f"포트는 0부터 {MAX_PORT} 사이로 줍니다: {args.port}")
         settings["port"] = args.port
-    if args.stall_minutes is not None:
-        if args.stall_minutes < 1:
-            raise UserInputError(f"멈춤 기준 시간은 1분 이상으로 줍니다: {args.stall_minutes}")
-        settings["stall_minutes"] = args.stall_minutes
-    is_changed = args.port is not None or args.stall_minutes is not None
-    if is_changed:
         config.save_config(config_dir, settings)
         print("설정을 저장했습니다.")
     print(f"설정 폴더: {config_dir}")
     print(f"포트: {settings['port']}")
-    print(f"멈춤 기준 시간: {settings['stall_minutes']}분")
     print(f"등록한 하네스: {len(settings['harnesses'])}개")
     if args.port is not None:
         print("포트는 데몬을 다시 띄워야 반영됩니다: harness-monitor daemon stop 뒤 harness-monitor daemon start")
-    if args.stall_minutes is not None:
-        print("멈춤 기준 시간은 데몬을 다시 띄우지 않아도 다음 요청부터 반영됩니다.")
     return EXIT_SUCCESS
 
 
@@ -556,7 +582,6 @@ def build_parser() -> argparse.ArgumentParser:
 
     config_parser = commands.add_parser("config", help="설정 보기와 바꾸기")
     config_parser.add_argument("--port", type=int, help="데몬 포트")
-    config_parser.add_argument("--stall-minutes", type=int, help="멈춘 듯으로 보는 활동 없는 시간(분)")
     config_parser.set_defaults(handler=run_config)
 
     daemon_parser = commands.add_parser("daemon", help="데몬 시작, 중지, 상태 확인, 포그라운드 실행")

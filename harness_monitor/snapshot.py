@@ -7,12 +7,10 @@ CLI가 하네스 파일을 직접 읽을 때와 데몬이 API로 줄 때 같은 
 import datetime
 import os
 from pathlib import Path
-from typing import List, Optional
+from typing import Callable, List, Optional
 
-from harness_monitor import harness_files
+from harness_monitor import harness_files, processes
 
-# 이 상태에서는 에이전트나 개발자가 일하는 중이어서 활동이 계속 남아야 한다
-STALL_WATCHED_STATES = ("작성 중", "검토 대기")
 UNKNOWN_VALUE = "-"
 DETAIL_HISTORY_COUNT = 10
 DETAIL_RECENT_ACTION_COUNT = 10
@@ -39,13 +37,6 @@ def make_title(name: Optional[str], harness_path) -> str:
     return f"{UNNAMED_TITLE_PREFIX} {Path(harness_path).name}"
 
 
-def is_stalled(state: str, idle_seconds: Optional[int], stall_minutes: int) -> bool:
-    """상태가 `작성 중`이나 `검토 대기`인데 마지막 활동 뒤로 `stall_minutes`분 이상 지났으면 True."""
-    if state not in STALL_WATCHED_STATES or idle_seconds is None:
-        return False
-    return idle_seconds >= stall_minutes * 60
-
-
 def find_last_activity(entries: List[dict], record_modified_at: Optional[datetime.datetime]) -> Optional[dict]:
     """activity.log의 마지막 항목과 record.md 수정 시각 중 늦은 것. 둘 다 없으면 None.
 
@@ -60,6 +51,7 @@ def find_last_activity(entries: List[dict], record_modified_at: Optional[datetim
             "event": last_entry.get("event"),
             "tool": last_entry.get("tool"),
             "target": last_entry.get("target"),
+            "detail": last_entry.get("detail"),
         }
     if record_modified_at is None:
         return last_logged
@@ -72,6 +64,7 @@ def find_last_activity(entries: List[dict], record_modified_at: Optional[datetim
         "event": RECORD_EVENT,
         "tool": None,
         "target": RECORD_EVENT_TARGET,
+        "detail": None,
     }
 
 
@@ -86,8 +79,33 @@ def position_value(position: dict, key: str) -> str:
     return position.get(key) or UNKNOWN_VALUE
 
 
-def build_cycle(cycle_path, stall_minutes: int, now: datetime.datetime) -> dict:
-    """사이클 하나의 값. 필드는 README.md의 "웹 대시보드와 API"에 있다."""
+def build_session(entries: List[dict], is_claude_running: Callable[[int], bool]) -> dict:
+    """사이클 값의 `session`: 세션 상태와, 판단에 쓴 기록의 `pid`, `time`, `event`, `detail`, `session_id`.
+
+    기록이 없으면 상태 말고는 모두 None이다. `pid`는 기록에 적힌 값이다(알 수 없음이면 None이거나 잘못된 값).
+    """
+    state, judged_entry = harness_files.find_session_state(entries, is_claude_running)
+    judged_fields = judged_entry or {}
+    return {
+        "state": state,
+        "pid": judged_fields.get("pid"),
+        "time": judged_fields.get("time"),
+        "event": judged_fields.get("event"),
+        "detail": judged_fields.get("detail"),
+        "session_id": judged_fields.get("session_id"),
+    }
+
+
+def build_cycle(
+    cycle_path,
+    now: datetime.datetime,
+    *,
+    is_claude_running: Callable[[int], bool] = processes.is_claude_running,
+) -> dict:
+    """사이클 하나의 값. 필드는 README.md의 "웹 대시보드와 API"에 있다.
+
+    세션 상태는 사이클 상태(완료, 중지)와 상관없이 판단한다. `is_claude_running`은 테스트에서 바꿔 끼우는 자리다.
+    """
     record = harness_files.read_record(cycle_path)
     position = record["position"]
     entries = harness_files.read_activity(cycle_path)
@@ -113,7 +131,7 @@ def build_cycle(cycle_path, stall_minutes: int, now: datetime.datetime) -> dict:
         "running_agents": running_agents,
         "last_activity": last_activity,
         "idle_seconds": idle_seconds,
-        "is_stalled": is_stalled(state, idle_seconds, stall_minutes),
+        "session": build_session(entries, is_claude_running),
         "session_id": harness_files.read_session_id(cycle_path),
         "options": record["options"],
     }
@@ -128,7 +146,13 @@ def describe_folder_problem(harness_path) -> Optional[str]:
     return None
 
 
-def build_harness(harness_path, stall_minutes: int, now: datetime.datetime, include_finished: bool) -> dict:
+def build_harness(
+    harness_path,
+    now: datetime.datetime,
+    include_finished: bool,
+    *,
+    is_claude_running: Callable[[int], bool] = processes.is_claude_running,
+) -> dict:
     """하네스 하나의 값. 폴더를 읽지 못하면 `error`에 이유를 넣고 `cycles`는 빈 목록이다."""
     harness = {
         "path": str(harness_path),
@@ -144,7 +168,9 @@ def build_harness(harness_path, stall_minutes: int, now: datetime.datetime, incl
         harness["name"] = name
         harness["title"] = make_title(name, harness_path)
         cycles = [
-            build_cycle(harness_files.cycle_folder(harness_path, cycle_name), stall_minutes, now)
+            build_cycle(
+                harness_files.cycle_folder(harness_path, cycle_name), now, is_claude_running=is_claude_running
+            )
             for cycle_name in harness_files.list_cycle_names(harness_path)
         ]
     except OSError as error:
@@ -157,19 +183,30 @@ def build_harness(harness_path, stall_minutes: int, now: datetime.datetime, incl
 
 
 def build_status(
-    harness_paths: List[str], stall_minutes: int, now: datetime.datetime, include_finished: bool, source: str
+    harness_paths: List[str],
+    now: datetime.datetime,
+    include_finished: bool,
+    source: str,
+    *,
+    is_claude_running: Callable[[int], bool] = processes.is_claude_running,
 ) -> dict:
     """전체 값(`/api/status`, `ps --json`). `source`는 "daemon" 또는 "local"이다."""
+    harnesses = [build_harness(path, now, include_finished, is_claude_running=is_claude_running) for path in harness_paths]
     return {
         "generated_at": format_time(now),
         "source": source,
-        "stall_minutes": stall_minutes,
         "include_finished": include_finished,
-        "harnesses": [build_harness(path, stall_minutes, now, include_finished) for path in harness_paths],
+        "harnesses": harnesses,
     }
 
 
-def build_cycle_detail(harness_path, cycle_name: str, stall_minutes: int, now: datetime.datetime) -> dict:
+def build_cycle_detail(
+    harness_path,
+    cycle_name: str,
+    now: datetime.datetime,
+    *,
+    is_claude_running: Callable[[int], bool] = processes.is_claude_running,
+) -> dict:
     """사이클 자세히(`/api/cycle`). 사이클 값에 `harness`, `requirement`, `history`, `recent_actions`를 더한다.
 
     예외: 사이클이 없으면 NotFoundError.
@@ -177,7 +214,7 @@ def build_cycle_detail(harness_path, cycle_name: str, stall_minutes: int, now: d
     if cycle_name not in harness_files.list_cycle_names(harness_path):
         raise NotFoundError(f"사이클이 없습니다: {cycle_name}")
     cycle_path = harness_files.cycle_folder(harness_path, cycle_name)
-    detail = build_cycle(cycle_path, stall_minutes, now)
+    detail = build_cycle(cycle_path, now, is_claude_running=is_claude_running)
     entries = harness_files.read_activity(cycle_path)
     detail["harness"] = {
         "path": str(harness_path),

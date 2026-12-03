@@ -8,7 +8,11 @@ import support
 from harness_monitor import snapshot
 
 NOW = datetime.datetime(2026, 12, 3, 2, 0, 0)
-STALL_MINUTES = 10
+CLAUDE_PID = 4242
+
+
+def is_claude_pid(pid: int) -> bool:
+    return pid == CLAUDE_PID
 
 
 class SnapshotTestCase(unittest.TestCase):
@@ -31,42 +35,7 @@ class SnapshotTestCase(unittest.TestCase):
         )
 
     def build_cycle(self, cycle_path):
-        return snapshot.build_cycle(cycle_path, STALL_MINUTES, NOW)
-
-
-class StallTest(SnapshotTestCase):
-    def test_watched_states_stall_at_threshold(self):
-        for state in ("작성 중", "검토 대기"):
-            with self.subTest(state=state):
-                cycle = self.make_cycle_idle_for(f"stalled-{len(state)}", state, timedelta(minutes=10))
-                value = self.build_cycle(cycle)
-                self.assertEqual(value["idle_seconds"], 600)
-                self.assertTrue(value["is_stalled"])
-
-    def test_watched_states_below_threshold(self):
-        for state in ("작성 중", "검토 대기"):
-            with self.subTest(state=state):
-                cycle = self.make_cycle_idle_for(f"active-{len(state)}", state, timedelta(minutes=9))
-                self.assertFalse(self.build_cycle(cycle)["is_stalled"])
-
-    def test_other_states_never_stall(self):
-        for index, state in enumerate(("사람 대기", "준비", "완료", "중지")):
-            with self.subTest(state=state):
-                cycle = self.make_cycle_idle_for(f"other-{index}", state, timedelta(minutes=30))
-                value = self.build_cycle(cycle)
-                self.assertEqual(value["idle_seconds"], 1800)
-                self.assertFalse(value["is_stalled"])
-
-    def test_no_activity_at_all(self):
-        self.assertIsNone(snapshot.find_last_activity([], None))
-        self.assertIsNone(snapshot.measure_idle_seconds(None, NOW))
-        self.assertFalse(snapshot.is_stalled("작성 중", None, STALL_MINUTES))
-
-    def test_future_activity_is_zero_idle(self):
-        cycle = self.make_cycle_idle_for("future", "작성 중", timedelta(minutes=-5))
-        value = self.build_cycle(cycle)
-        self.assertEqual(value["idle_seconds"], 0)
-        self.assertFalse(value["is_stalled"])
+        return snapshot.build_cycle(cycle_path, NOW, is_claude_running=is_claude_pid)
 
 
 class LastActivityTest(SnapshotTestCase):
@@ -81,8 +50,19 @@ class LastActivityTest(SnapshotTestCase):
                 "event": "tool",
                 "tool": "Bash",
                 "target": "ls",
+                "detail": None,
             },
         )
+
+    def test_detail_of_session_event(self):
+        cycle = support.make_cycle(
+            self.harness,
+            "waiting",
+            activity=[support.activity_entry(NOW, "notification", detail="permission_prompt", pid=CLAUDE_PID)],
+            record_modified_at=NOW - timedelta(minutes=1),
+        )
+        last_activity = self.build_cycle(cycle)["last_activity"]
+        self.assertEqual((last_activity["event"], last_activity["detail"]), ("notification", "permission_prompt"))
 
     def test_record_when_modified_after_last_log_entry(self):
         record_time = NOW - timedelta(minutes=1)
@@ -97,7 +77,22 @@ class LastActivityTest(SnapshotTestCase):
         self.assertEqual(value["last_activity"]["event"], "record")
         self.assertEqual(value["last_activity"]["target"], "record.md 수정")
         self.assertEqual(value["last_activity"]["time"], record_time.isoformat(timespec="seconds"))
+        self.assertIsNone(value["last_activity"]["detail"])
         self.assertEqual(value["idle_seconds"], 60)
+
+    def test_no_activity_at_all(self):
+        self.assertIsNone(snapshot.find_last_activity([], None))
+        self.assertIsNone(snapshot.measure_idle_seconds(None, NOW))
+
+    def test_future_activity_is_zero_idle(self):
+        cycle = self.make_cycle_idle_for("future", "작성 중", timedelta(minutes=-5))
+        self.assertEqual(self.build_cycle(cycle)["idle_seconds"], 0)
+
+    def test_old_activity_keeps_counting(self):
+        cycle = self.make_cycle_idle_for("quiet", "작성 중", timedelta(minutes=30))
+        value = self.build_cycle(cycle)
+        self.assertEqual(value["idle_seconds"], 1800)
+        self.assertNotIn("is_stalled", value)
 
 
 class CycleValueTest(SnapshotTestCase):
@@ -137,6 +132,69 @@ class CycleValueTest(SnapshotTestCase):
         self.assertTrue(value["is_finished"])
         self.assertEqual(value["running_agents"], [])
 
+    def test_session_value(self):
+        turn_end_time = NOW - timedelta(seconds=20)
+        cycle = support.make_cycle(
+            self.harness,
+            "coupon",
+            activity=[
+                support.activity_entry(NOW - timedelta(minutes=1), "tool", tool="Bash", target="ls", pid=CLAUDE_PID),
+                support.activity_entry(turn_end_time, "turn_end", pid=CLAUDE_PID, session_id="f18f1e57"),
+                support.activity_entry(NOW, "notification", detail="auth_success", pid=CLAUDE_PID),
+            ],
+            session_id="here-session",
+        )
+        value = self.build_cycle(cycle)
+        self.assertEqual(
+            value["session"],
+            {
+                "state": "사람 차례",
+                "pid": CLAUDE_PID,
+                "time": turn_end_time.isoformat(timespec="seconds"),
+                "event": "turn_end",
+                "detail": None,
+                "session_id": "f18f1e57",
+            },
+        )
+        self.assertEqual(value["session_id"], "here-session")
+
+    def test_session_waiting_and_crashed(self):
+        waiting = support.make_cycle(
+            self.harness,
+            "waiting",
+            activity=[support.activity_entry(NOW, "notification", detail="idle_prompt", pid=CLAUDE_PID)],
+        )
+        crashed = support.make_cycle(
+            self.harness, "crashed", activity=[support.activity_entry(NOW, "turn_start", pid=CLAUDE_PID + 1)]
+        )
+        waiting_session = self.build_cycle(waiting)["session"]
+        self.assertEqual((waiting_session["state"], waiting_session["detail"]), ("입력 대기", "idle_prompt"))
+        crashed_session = self.build_cycle(crashed)["session"]
+        self.assertEqual((crashed_session["state"], crashed_session["pid"]), ("비정상 종료", CLAUDE_PID + 1))
+
+    def test_finished_cycle_session_is_judged(self):
+        cycle = support.make_cycle(
+            self.harness,
+            "done",
+            position={"상태": "완료"},
+            activity=[support.activity_entry(NOW, "turn_end", pid=CLAUDE_PID)],
+        )
+        self.assertEqual(self.build_cycle(cycle)["session"]["state"], "사람 차례")
+
+    def test_session_without_record(self):
+        cycle = support.make_cycle(self.harness, "fresh")
+        self.assertEqual(
+            self.build_cycle(cycle)["session"],
+            {"state": "기록 없음", "pid": None, "time": None, "event": None, "detail": None, "session_id": None},
+        )
+
+    def test_session_pid_is_kept_as_recorded(self):
+        cycle = support.make_cycle(
+            self.harness, "odd-pid", activity=[support.activity_entry(NOW, "turn_start", pid="4242")]
+        )
+        session = self.build_cycle(cycle)["session"]
+        self.assertEqual((session["state"], session["pid"]), ("알 수 없음", "4242"))
+
     def test_missing_position_values_are_dash(self):
         cycle = self.harness / "cycles" / "bare"
         cycle.mkdir()
@@ -151,17 +209,15 @@ class HarnessValueTest(SnapshotTestCase):
         support.make_cycle(self.harness, "active")
         support.make_cycle(self.harness, "done", position={"상태": "완료"})
         support.make_cycle(self.harness, "stopped", position={"상태": "중지"})
-        active_only = snapshot.build_harness(str(self.harness), STALL_MINUTES, NOW, include_finished=False)
-        everything = snapshot.build_harness(str(self.harness), STALL_MINUTES, NOW, include_finished=True)
+        active_only = snapshot.build_harness(str(self.harness), NOW, include_finished=False)
+        everything = snapshot.build_harness(str(self.harness), NOW, include_finished=True)
         self.assertEqual([cycle["name"] for cycle in active_only["cycles"]], ["active"])
         self.assertEqual([cycle["name"] for cycle in everything["cycles"]], ["active", "done", "stopped"])
 
     def test_missing_folder_does_not_block_others(self):
         support.make_cycle(self.harness, "active")
         missing = str(self.root / "gone")
-        status = snapshot.build_status(
-            [missing, str(self.harness)], STALL_MINUTES, NOW, include_finished=False, source="local"
-        )
+        status = snapshot.build_status([missing, str(self.harness)], NOW, include_finished=False, source="local")
         broken, healthy = status["harnesses"]
         self.assertTrue(broken["error"])
         self.assertEqual(broken["cycles"], [])
@@ -169,13 +225,13 @@ class HarnessValueTest(SnapshotTestCase):
         self.assertEqual(healthy["title"], "개발자 펭귄")
         self.assertEqual([cycle["name"] for cycle in healthy["cycles"]], ["active"])
         self.assertEqual(
-            {key: status[key] for key in ("generated_at", "source", "stall_minutes", "include_finished")},
-            {"generated_at": "2026-12-03T02:00:00", "source": "local", "stall_minutes": 10, "include_finished": False},
+            {key: value for key, value in status.items() if key != "harnesses"},
+            {"generated_at": "2026-12-03T02:00:00", "source": "local", "include_finished": False},
         )
 
     def test_unnamed_harness_title(self):
         unnamed = support.make_harness(self.root, folder_name="nameless")
-        value = snapshot.build_harness(str(unnamed), STALL_MINUTES, NOW, include_finished=False)
+        value = snapshot.build_harness(str(unnamed), NOW, include_finished=False)
         self.assertIsNone(value["name"])
         self.assertEqual(value["title"], "(이름 없음) nameless")
 
@@ -189,7 +245,7 @@ class CycleDetailTest(SnapshotTestCase):
         ]
         activity.append(support.activity_entry(NOW, "blocked", tool="Edit"))
         support.make_cycle(self.harness, "coupon", history=history, activity=activity, requirement="쿠폰을 만든다.")
-        detail = snapshot.build_cycle_detail(str(self.harness), "coupon", STALL_MINUTES, NOW)
+        detail = snapshot.build_cycle_detail(str(self.harness), "coupon", NOW, is_claude_running=is_claude_pid)
         self.assertEqual(detail["harness"], {"path": str(self.harness), "title": "개발자 펭귄"})
         self.assertEqual(detail["requirement"], "쿠폰을 만든다.")
         self.assertEqual([row["content"] for row in detail["history"]], [f"줄 {minute}" for minute in range(2, 12)])
@@ -198,7 +254,7 @@ class CycleDetailTest(SnapshotTestCase):
 
     def test_missing_cycle(self):
         with self.assertRaises(snapshot.NotFoundError):
-            snapshot.build_cycle_detail(str(self.harness), "nothing", STALL_MINUTES, NOW)
+            snapshot.build_cycle_detail(str(self.harness), "nothing", NOW)
 
 
 class FindHarnessPathsTest(SnapshotTestCase):

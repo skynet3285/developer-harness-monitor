@@ -10,7 +10,9 @@
     --muted: #656d76;
     --border: #d0d7de;
     --header-background: #f6f8fa;
-    --stalled-background: #fff8c5;
+    --crashed-background: #ffcecb;
+    --waiting-background: #fff8c5;
+    --human-turn-background: #ddf4ff;
     --error-background: #ffebe9;
     --idle-text: #8c959f;
   }
@@ -27,11 +29,18 @@
   th, td { border-bottom: 1px solid var(--border); padding: 6px 8px; text-align: left; vertical-align: top; }
   th { background: var(--header-background); white-space: nowrap; }
   td.last-activity { font-family: ui-monospace, "SFMono-Regular", monospace; font-size: 12px; word-break: break-all; }
-  tr.stalled td { background: var(--stalled-background); }
+  td.session { white-space: nowrap; }
+  .session-evidence { font-size: 12px; color: var(--muted); }
+  tr.session-crashed td { background: var(--crashed-background); }
+  tr.session-crashed td.session { font-weight: 600; }
+  tr.session-waiting td { background: var(--waiting-background); }
+  tr.session-human-turn td { background: var(--human-turn-background); }
   tr.harness-error td { background: var(--error-background); }
   tr.idle td { color: var(--idle-text); }
   .legend span { padding: 2px 6px; margin-right: 8px; }
-  .legend .stalled { background: var(--stalled-background); }
+  .legend .session-crashed { background: var(--crashed-background); }
+  .legend .session-waiting { background: var(--waiting-background); }
+  .legend .session-human-turn { background: var(--human-turn-background); }
   .legend .harness-error { background: var(--error-background); }
 </style>
 </head>
@@ -42,12 +51,14 @@
   <span>마지막 갱신: <span id="updated-at">-</span></span>
   <span id="error-message" class="error-message"></span>
 </div>
-<p class="legend"><span class="stalled">멈춘 듯</span><span class="harness-error">하네스 오류</span></p>
+<p class="legend">
+  <span class="session-crashed">비정상 종료</span><span class="session-waiting">권한·입력 대기</span><span class="session-human-turn">사람 차례</span><span class="harness-error">하네스 오류</span>
+</p>
 <table>
   <thead>
     <tr>
       <th>하네스</th><th>사이클</th><th>작업</th><th>단계</th><th>회차</th>
-      <th>상태</th><th>피드백</th><th>에이전트</th><th>마지막 활동</th>
+      <th>상태</th><th>세션</th><th>피드백</th><th>에이전트</th><th>마지막 활동</th>
     </tr>
   </thead>
   <tbody id="cycle-rows"></tbody>
@@ -59,8 +70,26 @@
   const REFRESH_SECONDS = 3;
   const EMPTY_CELL = "-";
   const IDLE_STATE = "쉬는 중";
-  const STALLED_SUFFIX = " (멈춘 듯)";
-  const EVENT_LABELS = { agent_start: "시작", agent_stop: "끝", blocked: "막힘" };
+  const EVENT_LABELS = {
+    session_start: "세션 시작",
+    session_end: "세션 끝",
+    turn_start: "턴 시작",
+    turn_end: "턴 끝",
+    turn_error: "API 오류",
+    notification: "알림",
+    agent_start: "시작",
+    agent_stop: "끝",
+    blocked: "막힘",
+  };
+  const SESSION_UNKNOWN = "알 수 없음";
+  const SESSION_NO_RECORD = "기록 없음";
+  // 진행 중인 사이클에서 사람이 봐야 하는 세션 상태와 그 줄의 강조 클래스
+  const SESSION_ROW_CLASSES = {
+    "비정상 종료": "session-crashed",
+    "권한 대기": "session-waiting",
+    "입력 대기": "session-waiting",
+    "사람 차례": "session-human-turn",
+  };
 
   const includeFinishedBox = document.getElementById("include-finished");
   const updatedAtText = document.getElementById("updated-at");
@@ -95,7 +124,7 @@
     if (!activity) return EMPTY_CELL;
     const parts = [formatClock(activity.time)];
     if (cycle.idle_seconds !== null) parts.push(`${formatElapsed(cycle.idle_seconds)} 전`);
-    parts.push(activity.agent, activity.tool, EVENT_LABELS[activity.event], activity.target);
+    parts.push(activity.agent, activity.tool, EVENT_LABELS[activity.event], activity.detail, activity.target);
     return parts.filter(Boolean).join(" ");
   }
 
@@ -107,6 +136,19 @@
     return cycle.running_agents.map((agent) => agent.agent || EMPTY_CELL).join(",") || EMPTY_CELL;
   }
 
+  // 근거 줄: "프로세스 996003 · 02:10:53". 알 수 없음이면 기록의 pid 값과 상관없이 "프로세스 ID 없음".
+  function describeSessionEvidence(session) {
+    if (session.state === SESSION_NO_RECORD) return "";
+    const clock = formatClock(session.time);
+    if (session.state === SESSION_UNKNOWN) return `프로세스 ID 없음 · ${clock}`;
+    return `프로세스 ${session.pid} · ${clock}`;
+  }
+
+  function sessionRowClass(cycle) {
+    if (cycle.is_finished) return "";
+    return SESSION_ROW_CLASSES[cycle.session.state] || "";
+  }
+
   function cycleCells(harness, cycle) {
     return [
       harness.title,
@@ -114,7 +156,8 @@
       cycle.task,
       cycle.stage,
       `${cycle.round} ${cycle.version}`,
-      cycle.state + (cycle.is_stalled ? STALLED_SUFFIX : ""),
+      cycle.state,
+      { text: cycle.session.state, evidence: describeSessionEvidence(cycle.session) },
       describeFeedback(cycle.feedback),
       describeRunningAgents(cycle),
       describeLastActivity(cycle),
@@ -122,17 +165,35 @@
   }
 
   function harnessOnlyCells(harness, stateText) {
-    return [harness.title, EMPTY_CELL, EMPTY_CELL, EMPTY_CELL, EMPTY_CELL, stateText, EMPTY_CELL, EMPTY_CELL, EMPTY_CELL];
+    return [
+      harness.title, EMPTY_CELL, EMPTY_CELL, EMPTY_CELL, EMPTY_CELL,
+      stateText, EMPTY_CELL, EMPTY_CELL, EMPTY_CELL, EMPTY_CELL,
+    ];
   }
 
-  // target에는 명령 문자열이 그대로 들어 있다. HTML로 해석해 넣으면 스크립트가 실행될 수 있어 textContent만 쓴다.
+  function appendLine(cell, text, lineClass) {
+    const line = document.createElement("div");
+    if (lineClass) line.className = lineClass;
+    line.textContent = text;
+    cell.appendChild(line);
+  }
+
+  // target과 detail에는 명령 문자열 같은 값이 그대로 들어 있다. HTML로 해석해 넣으면 스크립트가 실행될 수 있어
+  // textContent만 쓴다.
+  // cells의 값은 문자열이거나, 세션 칸처럼 두 줄인 { text, evidence }다.
   function makeRow(cells, rowClass) {
     const row = document.createElement("tr");
     if (rowClass) row.className = rowClass;
-    cells.forEach((cellText, index) => {
+    cells.forEach((cellValue, index) => {
       const cell = document.createElement("td");
       if (index === cells.length - 1) cell.className = "last-activity";
-      cell.textContent = cellText;
+      if (typeof cellValue === "string") {
+        cell.textContent = cellValue;
+      } else {
+        cell.className = "session";
+        appendLine(cell, cellValue.text);
+        if (cellValue.evidence) appendLine(cell, cellValue.evidence, "session-evidence");
+      }
       row.appendChild(cell);
     });
     return row;
@@ -141,7 +202,7 @@
   function makeHarnessRows(harness) {
     if (harness.error) return [makeRow(harnessOnlyCells(harness, `오류: ${harness.error}`), "harness-error")];
     if (harness.cycles.length === 0) return [makeRow(harnessOnlyCells(harness, IDLE_STATE), "idle")];
-    return harness.cycles.map((cycle) => makeRow(cycleCells(harness, cycle), cycle.is_stalled ? "stalled" : ""));
+    return harness.cycles.map((cycle) => makeRow(cycleCells(harness, cycle), sessionRowClass(cycle)));
   }
 
   function renderStatus(status) {

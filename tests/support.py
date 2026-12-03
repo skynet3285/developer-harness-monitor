@@ -1,4 +1,4 @@
-"""테스트 도우미: 가짜 하네스 만들기, 격리한 설정 폴더로 CLI 실행, 데몬 정리.
+"""테스트 도우미: 가짜 하네스 만들기, 격리한 설정 폴더로 CLI 실행, 데몬과 띄운 프로세스 정리.
 
 테스트는 저장소 루트에서 `python3 -m unittest discover -s tests`로 실행한다.
 """
@@ -6,6 +6,8 @@
 import datetime
 import json
 import os
+import pty
+import select
 import signal
 import subprocess
 import sys
@@ -23,8 +25,9 @@ EXECUTABLE = REPOSITORY_ROOT / "harness-monitor"
 
 CLI_TIMEOUT_SECONDS = 20
 HTTP_TIMEOUT_SECONDS = 5
-# 자식 프로세스의 터미널 폭. ps 줄이 잘리지 않게 넉넉히 둔다.
-WIDE_TERMINAL_COLUMNS = 200
+SLEEPER_SECONDS = 600
+PTY_READ_SIZE = 4096
+EVENTS_WITHOUT_DETAIL = ("tool", "blocked")
 
 DEFAULT_POSITION = {
     "작업": "설계",
@@ -72,13 +75,26 @@ def activity_entry(
     agent_id: Optional[str] = None,
     tool: Optional[str] = None,
     target: Optional[str] = None,
+    detail: Optional[str] = None,
+    pid=None,
+    session_id: str = "session-1",
 ) -> dict:
-    """cycle-activity.py 훅이 activity.log에 쓰는 것과 같은 항목."""
-    entry = {"time": time.isoformat(timespec="seconds"), "agent_id": agent_id, "agent": agent, "event": event}
+    """cycle-activity.py 훅이 activity.log에 쓰는 것과 같은 항목.
+
+    - `tool`, `blocked`가 아닌 이벤트는 `detail` 키를 늘 가진다(값이 없으면 null).
+    - `pid`가 None이면 `pid` 키를 넣지 않는다. 프로세스 ID가 없는 옛 형식의 기록이다.
+      잘못된 값(문자열, 0 등)은 그대로 넣는다.
+    """
+    entry = {"time": time.isoformat(timespec="seconds"), "session_id": session_id}
+    if pid is not None:
+        entry["pid"] = pid
+    entry.update({"agent_id": agent_id, "agent": agent, "event": event})
     if tool is not None:
         entry["tool"] = tool
     if target is not None:
         entry["target"] = target
+    if event not in EVENTS_WITHOUT_DETAIL:
+        entry["detail"] = detail
     return entry
 
 
@@ -172,7 +188,6 @@ class MonitorTestCase(unittest.TestCase):
         self.environment = dict(os.environ)
         self.environment["HOME"] = str(self.home)
         self.environment["HARNESS_MONITOR_HOME"] = str(self.config_dir)
-        self.environment["COLUMNS"] = str(WIDE_TERMINAL_COLUMNS)
         self.daemon_pids: List[int] = []
         self.spawned_processes: List[subprocess.Popen] = []
 
@@ -184,6 +199,27 @@ class MonitorTestCase(unittest.TestCase):
         return subprocess.run(
             command, env=environment, cwd=cwd, capture_output=True, text=True, timeout=CLI_TIMEOUT_SECONDS
         )
+
+    def run_cli_in_terminal(self, *args: str, columns: int) -> subprocess.CompletedProcess:
+        """stdout을 가상 터미널(pty)에 연결하고 `COLUMNS=<columns>`로 CLI를 실행한다. 줄 끝은 `\n`으로 돌려준다."""
+        environment = dict(self.environment)
+        environment["COLUMNS"] = str(columns)
+        command = [sys.executable, str(EXECUTABLE), "--config-dir", str(self.config_dir), *args]
+        master_fd, slave_fd = pty.openpty()
+        try:
+            process = self.spawn(
+                command, env=environment, stdin=subprocess.DEVNULL, stdout=slave_fd, stderr=subprocess.PIPE
+            )
+            os.close(slave_fd)
+            slave_fd = None
+            output = read_until_closed(master_fd, CLI_TIMEOUT_SECONDS)
+            stderr = process.communicate(timeout=CLI_TIMEOUT_SECONDS)[1].decode("utf-8", errors="replace")
+        finally:
+            if slave_fd is not None:
+                os.close(slave_fd)
+            os.close(master_fd)
+        stdout = output.decode("utf-8", errors="replace").replace("\r\n", "\n")
+        return subprocess.CompletedProcess(command, process.returncode, stdout, stderr)
 
     def read_registered_harnesses(self) -> List[str]:
         return json.loads((self.config_dir / "config.json").read_text(encoding="utf-8"))["harnesses"]
@@ -203,6 +239,30 @@ class MonitorTestCase(unittest.TestCase):
         if process.poll() is None:
             process.kill()
         process.wait()
+
+    def spawn_sleeper(self, command_name: Optional[str] = None) -> int:
+        """잠자는 Python 프로세스를 띄우고 pid를 돌려준다.
+
+        `command_name`이 있으면 그 이름의 심볼릭 링크로 실행한다. Linux에서 `/proc/<pid>/comm`은 실행한 경로의
+        파일 이름이므로, `claude`로 띄우면 하네스가 Claude Code로 보는 프로세스가 된다.
+        """
+        executable = sys.executable
+        if command_name is not None:
+            link_folder = self.root / "bin"
+            link_folder.mkdir(exist_ok=True)
+            link = link_folder / command_name
+            if not link.exists():
+                link.symlink_to(sys.executable)
+            executable = str(link)
+        command = [executable, "-c", f"import time; time.sleep({SLEEPER_SECONDS})"]
+        process = self.spawn(command, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        return process.pid
+
+    def find_ended_pid(self) -> int:
+        """바로 끝나는 프로세스를 띄워 거둔 뒤 그 pid를 돌려준다. 끝난 프로세스의 pid다."""
+        process = self.spawn([sys.executable, "-c", "pass"])
+        process.wait()
+        return process.pid
 
     def read_daemon_info(self) -> Optional[dict]:
         daemon_file = self.config_dir / "daemon.json"
@@ -243,6 +303,26 @@ class MonitorTestCase(unittest.TestCase):
     def http_get_json(self, port: int, path: str) -> Tuple[int, dict]:
         status, _, body = self.http_get(port, path)
         return status, json.loads(body.decode("utf-8"))
+
+
+def read_until_closed(file_descriptor: int, timeout_seconds: float) -> bytes:
+    """pty 마스터에서 상대가 닫을 때까지(Linux는 EIO, macOS는 빈 바이트) 읽는다.
+
+    예외: `timeout_seconds` 동안 아무것도 오지 않으면 TimeoutError.
+    """
+    chunks = []
+    while True:
+        readable, _, _ = select.select([file_descriptor], [], [], timeout_seconds)
+        if not readable:
+            raise TimeoutError("가상 터미널에서 출력을 기다리다 시간이 지났다")
+        try:
+            chunk = os.read(file_descriptor, PTY_READ_SIZE)
+        except OSError:
+            break
+        if not chunk:
+            break
+        chunks.append(chunk)
+    return b"".join(chunks)
 
 
 def kill_process_group(pid: int) -> None:

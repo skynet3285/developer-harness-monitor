@@ -11,7 +11,6 @@ from pathlib import Path
 from typing import Mapping, Optional
 
 DEFAULT_PORT = 8765
-DEFAULT_STALL_MINUTES = 10
 CONFIG_DIR_ENVIRONMENT_VARIABLE = "HARNESS_MONITOR_HOME"
 DEFAULT_CONFIG_FOLDER_NAME = ".harness-monitor"
 CONFIG_FILE = "config.json"
@@ -24,7 +23,7 @@ class ConfigError(Exception):
 
 
 def default_config() -> dict:
-    return {"port": DEFAULT_PORT, "stall_minutes": DEFAULT_STALL_MINUTES, "harnesses": []}
+    return {"port": DEFAULT_PORT, "harnesses": []}
 
 
 def resolve_config_dir(option_value: Optional[str], environ: Mapping[str, str], home) -> Path:
@@ -58,6 +57,8 @@ def write_json_atomically(path: Path, value: dict) -> None:
 def load_config(config_dir: Path) -> dict:
     """config.json의 값. 파일이 없으면 기본값이고, 없는 키는 기본값으로 채운다.
 
+    `default_config()`에 없는 키는 버린다. 그래서 다음에 `save_config`로 쓸 때 파일에서 빠진다.
+
     예외: JSON으로 읽히지 않거나 객체가 아니면 ConfigError.
     """
     config_file = Path(config_dir) / CONFIG_FILE
@@ -70,7 +71,8 @@ def load_config(config_dir: Path) -> dict:
         raise ConfigError(f"설정 파일을 읽을 수 없습니다: {config_file} ({error})")
     if not isinstance(stored, dict):
         raise ConfigError(f"설정 파일의 형식이 맞지 않습니다: {config_file}")
-    config.update(stored)
+    known_values = {key: value for key, value in stored.items() if key in config}
+    config.update(known_values)
     return config
 
 

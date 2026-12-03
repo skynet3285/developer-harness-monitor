@@ -14,7 +14,7 @@ from harness_monitor import daemon
 from harness_monitor.daemon import is_monitor_daemon_command, is_process_alive
 
 DASHBOARD_PATH = support.REPOSITORY_ROOT / "harness_monitor" / "dashboard.html"
-TIME_DEPENDENT_CYCLE_KEYS = ("idle_seconds", "is_stalled")
+TIME_DEPENDENT_CYCLE_KEYS = ("idle_seconds",)
 
 
 def find_unused_port() -> int:
@@ -45,6 +45,8 @@ def drop_time_dependent_values(harnesses: list) -> list:
 
 
 class DaemonTestCase(support.MonitorTestCase):
+    """고정 데이터의 기록에는 pid가 없어 세션 상태가 시각과 프로세스에 상관없이 알 수 없음이다."""
+
     def setUp(self):
         super().setUp()
         now = datetime.datetime.now()
@@ -167,6 +169,29 @@ class ApiTest(DaemonTestCase):
             self.assertEqual(self.http_get(self.port, path)[0], 200)
         self.assertEqual(support.collect_file_states(self.harnesses_root), before)
 
+    def test_session_value(self):
+        claude_pid = self.spawn_sleeper("claude")
+        turn_end_time = datetime.datetime.now() - timedelta(minutes=1)
+        support.make_cycle(
+            self.harness,
+            "human",
+            activity=[support.activity_entry(turn_end_time, "turn_end", pid=claude_pid, session_id="f18f1e57")],
+        )
+        expected_session = {
+            "state": "사람 차례",
+            "pid": claude_pid,
+            "time": turn_end_time.isoformat(timespec="seconds"),
+            "event": "turn_end",
+            "detail": None,
+            "session_id": "f18f1e57",
+        }
+        _, status = self.http_get_json(self.port, "/api/status")
+        sessions_by_cycle = {cycle["name"]: cycle["session"] for cycle in status["harnesses"][0]["cycles"]}
+        self.assertEqual(sessions_by_cycle["human"], expected_session)
+        self.assertEqual(sessions_by_cycle["coupon"]["state"], "알 수 없음")
+        _, detail = self.http_get_json(self.port, "/api/cycle?harness=" + quote("펭귄") + "&cycle=human")
+        self.assertEqual(detail["session"], expected_session)
+
     def test_harness_added_after_start_appears(self):
         later = support.make_harness(self.harnesses_root, name="곰", folder_name="later")
         self.assert_succeeded(self.run_cli("add", str(later)))
@@ -193,11 +218,20 @@ class CliUsesApiTest(DaemonTestCase):
 
 
 class DashboardFileTest(unittest.TestCase):
+    def setUp(self):
+        self.dashboard = DASHBOARD_PATH.read_text(encoding="utf-8")
+
     def test_values_are_inserted_as_text(self):
-        dashboard = DASHBOARD_PATH.read_text(encoding="utf-8")
-        self.assertIn("textContent", dashboard)
-        self.assertNotIn("innerHTML", dashboard)
-        self.assertIn("REFRESH_SECONDS = 3", dashboard)
+        self.assertIn("textContent", self.dashboard)
+        self.assertNotIn("innerHTML", self.dashboard)
+        self.assertIn("REFRESH_SECONDS = 3", self.dashboard)
+
+    def test_session_column_and_highlights(self):
+        self.assertIn("<th>세션</th>", self.dashboard)
+        for row_class in ("session-crashed", "session-waiting", "session-human-turn"):
+            self.assertIn(f"tr.{row_class} td", self.dashboard)
+        self.assertNotIn("멈춘 듯", self.dashboard)
+        self.assertNotIn("stalled", self.dashboard)
 
 
 @unittest.skipUnless(sys.platform.startswith("linux"), "응답하지 않는 데몬은 /proc가 있는 Linux에서만 알아본다")

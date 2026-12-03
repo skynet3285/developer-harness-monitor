@@ -1,7 +1,7 @@
 """데몬: HTTP 서버(대시보드와 JSON API), 시작, 중지, 상태 확인.
 
-데몬은 `127.0.0.1`에만 열고 인증이 없다. 요청마다 config.json을 다시 읽으므로 하네스 등록과
-멈춤 기준 시간은 데몬을 다시 띄우지 않아도 반영된다.
+데몬은 `127.0.0.1`에만 열고 인증이 없다. 요청마다 config.json을 다시 읽으므로 하네스 등록은 데몬을 다시 띄우지
+않아도 반영된다. 세션 상태의 프로세스 확인은 데몬과 Claude Code가 같은 기계에서 같은 사용자로 돈다고 본다.
 """
 
 import datetime
@@ -244,7 +244,6 @@ class MonitorRequestHandler(BaseHTTPRequestHandler):
         settings = config.load_config(self.server.config_dir)
         status = snapshot.build_status(
             settings["harnesses"],
-            settings["stall_minutes"],
             datetime.datetime.now(),
             include_finished=is_flag_set(query, "all"),
             source="daemon",
@@ -255,9 +254,7 @@ class MonitorRequestHandler(BaseHTTPRequestHandler):
         spec = require_query_value(query, "harness")
         settings = config.load_config(self.server.config_dir)
         harness_path = snapshot.select_harness_path(settings["harnesses"], spec)
-        harness = snapshot.build_harness(
-            harness_path, settings["stall_minutes"], datetime.datetime.now(), include_finished=True
-        )
+        harness = snapshot.build_harness(harness_path, datetime.datetime.now(), include_finished=True)
         return render_json(harness)
 
     def render_cycle(self, query: dict) -> Response:
@@ -265,9 +262,7 @@ class MonitorRequestHandler(BaseHTTPRequestHandler):
         cycle_name = require_query_value(query, "cycle")
         settings = config.load_config(self.server.config_dir)
         harness_path = snapshot.select_harness_path(settings["harnesses"], spec)
-        detail = snapshot.build_cycle_detail(
-            harness_path, cycle_name, settings["stall_minutes"], datetime.datetime.now()
-        )
+        detail = snapshot.build_cycle_detail(harness_path, cycle_name, datetime.datetime.now())
         return render_json(detail)
 
     def log_message(self, format, *args):
