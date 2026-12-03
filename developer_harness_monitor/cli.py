@@ -1,6 +1,6 @@
-"""harness-monitor 명령 인터페이스.
+"""developer-harness-monitor 명령 인터페이스.
 
-`ps`, `show`, `watch`, `list`는 이 설정 폴더의 데몬이 응답하면 API로 받고, 아니면 하네스 파일을 직접 읽는다.
+`ps`, `history`, `show`, `watch`, `list`는 이 설정 폴더의 데몬이 응답하면 API로 받고, 아니면 하네스 파일을 직접 읽는다.
 종료 코드: 성공 0, 사용자 입력 오류 1, `daemon status`와 `web status`에서 서비스가 꺼져 있음 3.
 """
 
@@ -14,10 +14,10 @@ import sys
 import time
 import unicodedata
 from pathlib import Path
-from typing import List, Optional
+from typing import List, Optional, Tuple
 
-from harness_monitor import config, daemon, harness_files, snapshot, web
-from harness_monitor.data_source import (
+from developer_harness_monitor import config, daemon, harness_files, snapshot, web
+from developer_harness_monitor.data_source import (
     describe_source,
     find_running_daemon_port,
     load_cycle_detail,
@@ -37,8 +37,12 @@ COLUMN_GAP = "  "
 ELLIPSIS = "…"
 EMPTY_CELL = "-"
 IDLE_STATE = "쉬는 중"
-PS_HEADERS = ["하네스", "사이클", "작업", "단계", "회차", "상태", "세션", "피드백", "에이전트", "마지막 활동", "지금 하는 일"]
+PS_HEADERS = ["하네스", "사이클", "시작", "작업", "단계", "회차", "상태", "세션", "피드백", "에이전트", "마지막 활동", "지금 하는 일"]
 LIST_HEADERS = ["하네스", "경로", "진행 중인 사이클"]
+TIMELINE_HEADERS = ["시작", "끝", "걸린 시간", "사이클", "상태", "위치", "세션", "피드백", "지금 하는 일"]
+START_COLUMN_WIDTH = len("YYYY-MM-DD HH:MM")
+UNKNOWN_DATE_LINE = "시작 시각 없음"
+DETAIL_SEPARATOR = " · "
 HISTORY_HEADERS = ["시각", "작업", "버전", "일", "누가", "내용"]
 SECTION_INDENT = "  "
 EVENT_LABELS = {
@@ -53,7 +57,7 @@ EVENT_LABELS = {
     harness_files.EVENT_BLOCKED: "막힘",
     harness_files.EVENT_REPORT: "보고",
 }
-NO_HARNESS_MESSAGE = "등록한 하네스가 없습니다. harness-monitor add <하네스 폴더>로 등록합니다."
+NO_HARNESS_MESSAGE = "등록한 하네스가 없습니다. developer-harness-monitor add <하네스 폴더>로 등록합니다."
 
 
 class UserInputError(Exception):
@@ -201,10 +205,10 @@ def describe_recent_action(action: dict, now: datetime.datetime) -> str:
 def describe_session(session: dict, now: datetime.datetime) -> str:
     """`show`의 세션 줄. `일하는 중 (프로세스 996003, 02:10:53 기록 기준)`.
 
-    알 수 없음이면 기록의 pid 값이 무엇이든 `프로세스 ID 없음`이다. 기록 없음이면 상태만 쓴다.
+    알 수 없음이면 기록의 pid 값이 무엇이든 `프로세스 ID 없음`이다. 기록이 없거나 읽지 못했으면 상태만 쓴다.
     """
     state = session["state"]
-    if state == harness_files.SESSION_NO_RECORD:
+    if session["time"] is None:
         return state
     clock = format_clock(session["time"], now)
     if state == harness_files.SESSION_UNKNOWN:
@@ -223,14 +227,35 @@ def describe_running_agents(cycle: dict) -> str:
     return ",".join(agent_kinds) or EMPTY_CELL
 
 
-def make_cycle_row(title: str, cycle: dict, now: datetime.datetime) -> List[str]:
+def format_moment(iso_time: Optional[str]) -> str:
+    """`YYYY-MM-DD HH:MM`. 시각이 없으면 `-`."""
+    if iso_time is None:
+        return EMPTY_CELL
+    return datetime.datetime.fromisoformat(iso_time).strftime("%Y-%m-%d %H:%M")
+
+
+def format_duration(duration_seconds: Optional[int]) -> str:
+    if duration_seconds is None:
+        return EMPTY_CELL
+    return format_elapsed(duration_seconds)
+
+
+def describe_cycle_state(cycle: dict) -> str:
+    """상태 칸. 사이클을 읽지 못했으면 `오류: <이유>`, 아니면 사이클 상태."""
+    if cycle["error"]:
+        return f"오류: {cycle['error']}"
+    return cycle["state"]
+
+
+def make_cycle_row(label: str, cycle: dict, now: datetime.datetime) -> List[str]:
     return [
-        title,
+        label,
         cycle["name"],
+        format_moment(cycle["started_at"]),
         cycle["task"],
         cycle["stage"],
         f"{cycle['round']} {cycle['version']}",
-        cycle["state"],
+        describe_cycle_state(cycle),
         cycle["session"]["state"],
         describe_feedback(cycle["feedback"]),
         describe_running_agents(cycle),
@@ -239,20 +264,29 @@ def make_cycle_row(title: str, cycle: dict, now: datetime.datetime) -> List[str]
     ]
 
 
-def make_harness_only_row(title: str, state_text: str) -> List[str]:
+def make_harness_only_row(label: str, state_text: str) -> List[str]:
     row = [EMPTY_CELL] * len(PS_HEADERS)
-    row[0] = title
+    row[0] = label
     row[PS_HEADERS.index("상태")] = state_text
     return row
 
 
-def make_harness_rows(harness: dict, now: datetime.datetime) -> List[List[str]]:
-    """하네스 하나의 ps 줄. 오류면 `오류: <이유>` 한 줄, 사이클이 없으면 `쉬는 중` 한 줄."""
-    if harness["error"]:
-        return [make_harness_only_row(harness["title"], f"오류: {harness['error']}")]
-    if not harness["cycles"]:
-        return [make_harness_only_row(harness["title"], IDLE_STATE)]
-    return [make_cycle_row(harness["title"], cycle, now) for cycle in harness["cycles"]]
+def make_harness_only_rows(harnesses: List[dict]) -> List[List[str]]:
+    """사이클이 없는 하네스(쉬는 중)와 읽지 못한 하네스(오류)의 ps 줄. 등록 순서."""
+    rows = []
+    for harness in harnesses:
+        if harness["error"]:
+            rows.append(make_harness_only_row(harness["label"], f"오류: {harness['error']}"))
+        elif not harness["cycles"]:
+            rows.append(make_harness_only_row(harness["label"], IDLE_STATE))
+    return rows
+
+
+def sort_cycle_rows_newest_first(harnesses: List[dict]) -> List[Tuple[dict, dict]]:
+    """모든 하네스의 (하네스, 사이클). `started_at` 내림차순, 같으면 `label`, 사이클 이름순. 시작 시각이 없으면 맨 뒤."""
+    pairs = [(harness, cycle) for harness in harnesses for cycle in harness["cycles"]]
+    by_label_and_name = sorted(pairs, key=lambda pair: (pair[0]["label"], pair[1]["name"]))
+    return sorted(by_label_and_name, key=lambda pair: pair[1]["started_at"] or "", reverse=True)
 
 
 def render_ps(config_dir: Path, include_finished: bool) -> str:
@@ -261,10 +295,84 @@ def render_ps(config_dir: Path, include_finished: bool) -> str:
         return NO_HARNESS_MESSAGE + "\n"
     now = datetime.datetime.now()
     rows = [PS_HEADERS]
-    for harness in status["harnesses"]:
-        rows.extend(make_harness_rows(harness, now))
+    for harness, cycle in sort_cycle_rows_newest_first(status["harnesses"]):
+        rows.append(make_cycle_row(harness["label"], cycle, now))
+    rows.extend(make_harness_only_rows(status["harnesses"]))
     lines = format_table(rows, terminal_columns())
     return "\n".join(lines) + "\n\n" + describe_source(daemon_port) + "\n"
+
+
+# ---------- 하네스 기준 보기 ----------
+
+def make_timeline_row(cycle: dict) -> List[str]:
+    """`TIMELINE_HEADERS` 순서의 표 줄. 끝난 사이클은 위치, 세션, 지금 하는 일이 `-`다."""
+    if cycle["is_finished"]:
+        position = session = current_action = EMPTY_CELL
+    else:
+        position = f"{cycle['task']} {cycle['stage']} {cycle['round']} {cycle['version']}"
+        session = cycle["session"]["state"]
+        current_action = describe_current_action(cycle)
+    return [
+        format_moment(cycle["started_at"]),
+        format_moment(cycle["ended_at"]),
+        format_duration(cycle["duration_seconds"]),
+        cycle["name"],
+        describe_cycle_state(cycle),
+        position,
+        session,
+        describe_feedback(cycle["feedback"]),
+        current_action,
+    ]
+
+
+def describe_cycle_target(cycle: dict) -> str:
+    """`요구사항 · 대상 저장소 (브랜치)`."""
+    options = cycle["options"]
+    repository = options.get(harness_files.OPTION_TARGET_REPOSITORY, EMPTY_CELL)
+    branch = options.get(harness_files.OPTION_BRANCH, EMPTY_CELL)
+    return f"{cycle['requirement'] or EMPTY_CELL}{DETAIL_SEPARATOR}{repository} ({branch})"
+
+
+def describe_start_date(cycle: dict) -> str:
+    """날짜 구분 줄의 글. 시작 날짜 `YYYY-MM-DD`, 시작 시각이 없으면 `UNKNOWN_DATE_LINE`."""
+    if cycle["started_at"] is None:
+        return UNKNOWN_DATE_LINE
+    return cycle["started_at"][:10]
+
+
+def format_timeline_table(harness: dict, terminal_width: Optional[int]) -> List[str]:
+    """하네스의 사이클을 시작 날짜별로 묶은 표. 사이클이 없으면 `사이클이 없습니다.` 한 줄.
+
+    `harness["cycles"]` 순서(시작 시각 최신순)를 따른다. 날짜가 바뀌는 곳마다 날짜 줄을 넣고, 사이클 표 줄
+    아래에 `describe_cycle_target`을 들여 써 넣는다. `terminal_width`가 있으면 줄을 그 폭에 맞춰 자른다.
+    """
+    if not harness["cycles"]:
+        return ["사이클이 없습니다."]
+    rows = [TIMELINE_HEADERS] + [make_timeline_row(cycle) for cycle in harness["cycles"]]
+    table_lines = format_table(rows, terminal_width)
+    indent = " " * (START_COLUMN_WIDTH + len(COLUMN_GAP))
+    target_width = None if terminal_width is None else max(terminal_width - len(indent), display_width(ELLIPSIS))
+    lines = [table_lines[0]]
+    previous_date_line = None
+    for cycle, table_line in zip(harness["cycles"], table_lines[1:]):
+        date_line = describe_start_date(cycle)
+        if date_line != previous_date_line:
+            lines.append(date_line)
+            previous_date_line = date_line
+        lines.append(table_line)
+        target_text = describe_cycle_target(cycle)
+        lines.append(indent + (target_text if target_width is None else truncate_to_width(target_text, target_width)))
+    return lines
+
+
+def render_harness_timeline(harness: dict, terminal_width: Optional[int]) -> List[str]:
+    """`history`의 하네스 묶음. 머리 줄 `label · 경로`, 하네스를 읽지 못했으면 `오류: <이유>`, 아니면 사이클 표."""
+    lines = [f"{harness['label']}{DETAIL_SEPARATOR}{harness['path']}"]
+    if harness["error"]:
+        lines.append(f"오류: {harness['error']}")
+    else:
+        lines.extend(format_timeline_table(harness, terminal_width))
+    return lines
 
 
 def print_json(value: dict) -> None:
@@ -319,7 +427,7 @@ def run_list(args, config_dir: Path) -> int:
             cycle_summary = f"오류: {harness['error']}"
         else:
             cycle_summary = str(len(harness["cycles"]))
-        rows.append([harness["title"], harness["path"], cycle_summary])
+        rows.append([harness["label"], harness["path"], cycle_summary])
     print("\n".join(format_table(rows, terminal_columns())))
     print()
     print(describe_source(daemon_port))
@@ -336,20 +444,38 @@ def run_ps(args, config_dir: Path) -> int:
 
 
 def print_harness_detail(harness: dict, daemon_port: Optional[int]) -> None:
-    now = datetime.datetime.now()
-    print(harness["title"])
+    print(harness["label"])
     print(f"경로: {harness['path']}")
     print(f"이름: {harness['name'] or '없음 (하네스에서 ./init <이름>으로 정한다)'}")
     if harness["error"]:
         print(f"오류: {harness['error']}")
-    print()
-    if harness["cycles"]:
-        rows = [PS_HEADERS] + [make_cycle_row(harness["title"], cycle, now) for cycle in harness["cycles"]]
-        print("\n".join(format_table(rows, terminal_columns())))
     else:
-        print("사이클이 없습니다.")
+        print()
+        print("\n".join(format_timeline_table(harness, terminal_columns())))
     print()
     print(describe_source(daemon_port))
+
+
+def run_history(args, config_dir: Path) -> int:
+    if args.harness is not None:
+        harness, daemon_port = load_harness_detail(config_dir, args.harness)
+        harnesses = [harness]
+        json_value = harness
+    else:
+        status, daemon_port = load_status(config_dir, include_finished=True)
+        harnesses = status["harnesses"]
+        json_value = status
+    if args.json:
+        print_json(json_value)
+        return EXIT_SUCCESS
+    if not harnesses:
+        print(NO_HARNESS_MESSAGE)
+        return EXIT_SUCCESS
+    blocks = ["\n".join(render_harness_timeline(harness, terminal_columns())) for harness in harnesses]
+    print("\n\n".join(blocks))
+    print()
+    print(describe_source(daemon_port))
+    return EXIT_SUCCESS
 
 
 def describe_position(cycle: dict) -> str:
@@ -394,7 +520,9 @@ def find_section_table_width() -> Optional[int]:
 def print_cycle_detail(detail: dict, daemon_port: Optional[int]) -> None:
     now = datetime.datetime.now()
     options = detail["options"]
-    print(f"{detail['harness']['title']} / {detail['name']}")
+    print(f"{detail['harness']['label']} / {detail['name']}")
+    if detail["error"]:
+        print(f"오류: {detail['error']}")
     print(f"요구사항: {detail['requirement'] or EMPTY_CELL}")
     print(
         f"대상 저장소: {options.get(harness_files.OPTION_TARGET_REPOSITORY, EMPTY_CELL)}"
@@ -405,6 +533,9 @@ def print_cycle_detail(detail: dict, daemon_port: Optional[int]) -> None:
         f" · 결과 {options.get(harness_files.OPTION_RESULT_REVIEW, EMPTY_CELL)}"
     )
     print(f"검사 명령: {options.get(harness_files.OPTION_CHECK_COMMAND, EMPTY_CELL)}")
+    print(f"시작: {format_moment(detail['started_at'])}")
+    print(f"끝: {format_moment(detail['ended_at'])}")
+    print(f"걸린 시간: {format_duration(detail['duration_seconds'])}")
     print(f"위치: {describe_position(detail)}")
     print(f"상태: {detail['state']}")
     print(f"세션: {describe_session(detail['session'], now)}")
@@ -486,8 +617,8 @@ def run_config(args, config_dir: Path) -> int:
     print(f"등록한 하네스: {len(settings['harnesses'])}개")
     if changed_values:
         print(
-            "포트와 로그 설정은 데몬을 다시 띄워야 반영됩니다: harness-monitor daemon stop 뒤 harness-monitor daemon start."
-            " 웹 대시보드는 harness-monitor web stop 뒤 harness-monitor web start"
+            "포트와 로그 설정은 데몬을 다시 띄워야 반영됩니다: developer-harness-monitor daemon stop 뒤 developer-harness-monitor daemon start."
+            " 웹 대시보드는 developer-harness-monitor web stop 뒤 developer-harness-monitor web start"
         )
     return EXIT_SUCCESS
 
@@ -526,10 +657,10 @@ def run_web_command(args, config_dir: Path) -> int:
 
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
-        prog="harness-monitor", description="여러 개발자 하네스의 작업 사이클 상태를 보여 준다."
+        prog="developer-harness-monitor", description="여러 개발자 하네스의 작업 사이클 상태를 보여 준다."
     )
     parser.add_argument(
-        "--config-dir", help="설정 폴더. 없으면 환경 변수 HARNESS_MONITOR_HOME, 그것도 없으면 ~/.harness-monitor"
+        "--config-dir", help="설정 폴더. 없으면 환경 변수 DEVELOPER_HARNESS_MONITOR_HOME, 그것도 없으면 ~/.developer-harness-monitor"
     )
     commands = parser.add_subparsers(dest="command", metavar="<명령>")
     commands.required = True
@@ -538,7 +669,7 @@ def build_parser() -> argparse.ArgumentParser:
     add_parser.add_argument("harness_folder", metavar="<하네스 폴더>")
     add_parser.set_defaults(handler=run_add)
 
-    remove_parser = commands.add_parser("remove", help="등록 빼기. 이름, title, 경로로 지정")
+    remove_parser = commands.add_parser("remove", help="등록 빼기. 이름, title, label, 경로로 지정")
     remove_parser.add_argument("harness", metavar="<하네스>")
     remove_parser.set_defaults(handler=run_remove)
 
@@ -549,6 +680,11 @@ def build_parser() -> argparse.ArgumentParser:
     ps_parser.add_argument("-a", "--all", action="store_true", help="끝난 사이클도 보인다")
     ps_parser.add_argument("--json", action="store_true", help="API와 같은 JSON으로 출력")
     ps_parser.set_defaults(handler=run_ps)
+
+    history_parser = commands.add_parser("history", help="하네스마다 사이클을 시작 시각 최신순으로 묶어 보인다")
+    history_parser.add_argument("harness", metavar="<하네스>", nargs="?")
+    history_parser.add_argument("--json", action="store_true", help="API와 같은 JSON으로 출력")
+    history_parser.set_defaults(handler=run_history)
 
     show_parser = commands.add_parser("show", help="하네스 하나 또는 사이클 하나를 자세히")
     show_parser.add_argument("harness", metavar="<하네스>")

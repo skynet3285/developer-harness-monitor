@@ -2,7 +2,7 @@ import unittest
 from pathlib import Path
 
 import support
-from harness_monitor import processes
+from developer_harness_monitor import processes
 
 HAS_PROC = Path("/proc/self/comm").exists()
 

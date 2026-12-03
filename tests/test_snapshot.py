@@ -1,11 +1,13 @@
 import datetime
+import os
+import shutil
 import tempfile
 import unittest
 from datetime import timedelta
 from pathlib import Path
 
 import support
-from harness_monitor import snapshot
+from developer_harness_monitor import snapshot
 
 NOW = datetime.datetime(2026, 12, 3, 2, 0, 0)
 CLAUDE_PID = 4242
@@ -330,7 +332,7 @@ class CycleDetailTest(SnapshotTestCase):
         activity.append(support.activity_entry(NOW, "blocked", tool="Edit"))
         support.make_cycle(self.harness, "coupon", history=history, activity=activity, requirement="쿠폰을 만든다.")
         detail = snapshot.build_cycle_detail(str(self.harness), "coupon", NOW, is_claude_running=is_claude_pid)
-        self.assertEqual(detail["harness"], {"path": str(self.harness), "title": "개발자 펭귄"})
+        self.assertEqual(detail["harness"], {"path": str(self.harness), "title": "개발자 펭귄", "label": "개발자 펭귄"})
         self.assertEqual(detail["requirement"], "쿠폰을 만든다.")
         self.assertEqual([row["content"] for row in detail["history"]], [f"줄 {minute}" for minute in range(2, 12)])
         self.assertEqual(len(detail["recent_actions"]), 10)
@@ -370,6 +372,215 @@ class FindHarnessPathsTest(SnapshotTestCase):
             snapshot.select_harness_path(registered, "펭귄")
         with self.assertRaises(snapshot.NotFoundError):
             snapshot.select_harness_path(registered, "여우")
+
+
+class TimelineFieldsTest(unittest.TestCase):
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.fixture = support.make_timeline_fixture(temporary.name)
+        self.now = self.fixture.NOW
+
+    def build_harness(self, harness) -> dict:
+        return snapshot.build_harness(str(harness), self.now, include_finished=True, is_claude_running=is_claude_pid)
+
+    def cycles_by_name(self, harness) -> dict:
+        return {cycle["name"]: cycle for cycle in self.build_harness(harness)["cycles"]}
+
+    def test_times_of_in_progress_cycle(self):
+        coupon = self.cycles_by_name(self.fixture.penguin_a)["coupon"]
+        self.assertEqual(coupon["started_at"], "2026-12-03T15:40:00")
+        self.assertIsNone(coupon["ended_at"])
+        self.assertEqual(coupon["duration_seconds"], 2 * 3600 + 20 * 60)
+        self.assertEqual(coupon["requirement"], "쿠폰 정액 할인을 만든다.")
+        self.assertIsNone(coupon["error"])
+
+    def test_times_of_finished_and_stopped_cycles(self):
+        cycles = self.cycles_by_name(self.fixture.penguin_a)
+        self.assertEqual(
+            (cycles["done-a"]["started_at"], cycles["done-a"]["ended_at"], cycles["done-a"]["duration_seconds"]),
+            ("2026-12-02T09:10:00", "2026-12-02T11:02:00", 112 * 60),
+        )
+        self.assertEqual(
+            (cycles["stopped-a"]["ended_at"], cycles["stopped-a"]["duration_seconds"]),
+            ("2026-12-01T10:45:00", 45 * 60),
+        )
+
+    def test_history_across_new_year(self):
+        new_year = self.cycles_by_name(self.fixture.penguin_a)["new-year"]
+        self.assertEqual(new_year["started_at"], "2025-12-31T23:50:00")
+        self.assertEqual(new_year["ended_at"], "2026-01-01T00:20:00")
+        self.assertEqual(new_year["duration_seconds"], 30 * 60)
+
+    def test_record_modified_time_replaces_missing_history_times(self):
+        no_history = self.cycles_by_name(self.fixture.penguin_a)["no-history"]
+        modified_at = self.fixture.NO_HISTORY_MODIFIED_AT.isoformat(timespec="seconds")
+        self.assertEqual((no_history["started_at"], no_history["ended_at"]), (modified_at, modified_at))
+        self.assertEqual(no_history["duration_seconds"], 0)
+
+    def test_started_at_follows_harness_cycle_for_same_inputs(self):
+        modified_at = datetime.datetime(2026, 5, 6, 7, 8, 9)
+        for case_number, (started_day, history_times, expected) in enumerate(support.STARTED_AT_CASES):
+            with self.subTest(started_day=started_day, history_times=history_times):
+                harness = support.make_harness(self.fixture.root, name="표", folder_name=f"case-{case_number}")
+                history = [(time, "-", "-", "시작", "사람", "-") for time in history_times]
+                cycle = support.make_cycle(
+                    harness, "case", options={"시작일": started_day}, history=history, record_modified_at=modified_at
+                )
+                value = snapshot.build_cycle(cycle, self.now, is_claude_running=is_claude_pid)
+                self.assertEqual(value["started_at"], (expected or modified_at).isoformat(timespec="seconds"))
+
+    def test_duration_is_never_negative(self):
+        harness = support.make_harness(self.fixture.root, name="미래", folder_name="future")
+        support.make_timed_cycle(harness, "future", self.now + timedelta(hours=1))
+        value = snapshot.build_cycle(harness / "cycles" / "future", self.now, is_claude_running=is_claude_pid)
+        self.assertEqual(value["duration_seconds"], 0)
+
+    def test_cycles_are_newest_first_within_harness(self):
+        names = [cycle["name"] for cycle in self.build_harness(self.fixture.penguin_a)["cycles"]]
+        self.assertEqual(names, ["coupon", "done-a", "stopped-a", "no-history", "new-year"])
+
+    def test_status_orders_each_harness_and_all_flag_is_not_needed_for_order(self):
+        status = snapshot.build_status(self.fixture.paths, self.now, include_finished=False, source="local")
+        self.assertEqual([[cycle["name"] for cycle in harness["cycles"]] for harness in status["harnesses"]],
+                         [["coupon"], ["coupon"], ["bear-work"]])
+
+    def test_sort_puts_null_started_at_last_and_breaks_ties_by_name(self):
+        cycles = [
+            {"name": "b", "started_at": None},
+            {"name": "z", "started_at": "2026-12-03T10:00:00"},
+            {"name": "a", "started_at": "2026-12-03T10:00:00"},
+            {"name": "a-null", "started_at": None},
+            {"name": "newest", "started_at": "2026-12-04T00:00:00"},
+        ]
+        names = [cycle["name"] for cycle in snapshot.sort_cycles_newest_first(cycles)]
+        self.assertEqual(names, ["newest", "a", "z", "a-null", "b"])
+
+    def test_labels_tell_same_named_harnesses_apart(self):
+        status = snapshot.build_status(self.fixture.paths, self.now, include_finished=False, source="local")
+        self.assertEqual(
+            [harness["label"] for harness in status["harnesses"]],
+            ["개발자 펭귄 (penguin-a)", "개발자 펭귄 (penguin-b)", "개발자 곰"],
+        )
+
+    def test_same_named_cycles_stay_in_their_harness(self):
+        for harness, requirement in ((self.fixture.penguin_a, "쿠폰 정액 할인을 만든다."), (self.fixture.penguin_b, "다른 하네스의 쿠폰")):
+            detail = snapshot.build_cycle_detail(
+                str(harness), "coupon", self.now, label=snapshot.find_label(self.fixture.paths, str(harness)),
+                is_claude_running=is_claude_pid,
+            )
+            self.assertEqual(detail["requirement"], requirement)
+            self.assertEqual(detail["harness"]["path"], str(harness))
+            self.assertEqual(detail["harness"]["label"], f"개발자 펭귄 ({harness.name})")
+
+    def test_registered_harness_uses_label_of_registered_list(self):
+        value = snapshot.build_registered_harness(
+            self.fixture.paths, self.fixture.paths[1], self.now, is_claude_running=is_claude_pid
+        )
+        self.assertEqual(value["label"], "개발자 펭귄 (penguin-b)")
+        self.assertEqual(sorted(cycle["name"] for cycle in value["cycles"]), ["coupon", "done-b"])
+
+
+class MakeLabelsTest(unittest.TestCase):
+    def test_unique_titles_are_kept(self):
+        self.assertEqual(snapshot.make_labels(["/a/x", "/b/y"], ["개발자 펭귄", "개발자 곰"]), ["개발자 펭귄", "개발자 곰"])
+
+    def test_same_title_uses_last_folder_name(self):
+        self.assertEqual(
+            snapshot.make_labels(["/a/x", "/b/y", "/c/z"], ["개발자 펭귄", "개발자 펭귄", "개발자 곰"]),
+            ["개발자 펭귄 (x)", "개발자 펭귄 (y)", "개발자 곰"],
+        )
+
+    def test_same_title_and_folder_name_uses_full_path(self):
+        self.assertEqual(
+            snapshot.make_labels(["/a/work", "/b/work", "/c/other"], ["개발자 펭귄"] * 3),
+            ["개발자 펭귄 (/a/work)", "개발자 펭귄 (/b/work)", "개발자 펭귄 (other)"],
+        )
+
+    def test_label_can_select_a_harness(self):
+        with tempfile.TemporaryDirectory() as root:
+            fixture = support.make_timeline_fixture(root)
+            self.assertEqual(
+                snapshot.find_harness_paths(fixture.paths, "개발자 펭귄 (penguin-b)"), [str(fixture.penguin_b)]
+            )
+            self.assertEqual(snapshot.find_harness_paths(fixture.paths, "곰"), [str(fixture.bear)])
+
+
+class UnreadableTest(unittest.TestCase):
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.fixture = support.make_timeline_fixture(temporary.name)
+        self.now = self.fixture.NOW
+
+    def build_status(self) -> dict:
+        return snapshot.build_status(self.fixture.paths, self.now, include_finished=True, source="local", is_claude_running=is_claude_pid)
+
+    def assert_only_cycle_has_error(self, status: dict, harness_index: int, cycle_name: str) -> None:
+        for index, harness in enumerate(status["harnesses"]):
+            self.assertIsNone(harness["error"])
+            for cycle in harness["cycles"]:
+                is_broken = index == harness_index and cycle["name"] == cycle_name
+                self.assertEqual(cycle["error"] is not None, is_broken, f"{harness['label']} {cycle['name']}")
+
+    def test_harness_folder_removed(self):
+        shutil.rmtree(self.fixture.penguin_b)
+        status = self.build_status()
+        broken = status["harnesses"][1]
+        self.assertIn("폴더가 없습니다", broken["error"])
+        self.assertEqual(broken["cycles"], [])
+        self.assertEqual(len(status["harnesses"][0]["cycles"]), 5)
+        self.assertIsNone(status["harnesses"][2]["error"])
+
+    def test_record_without_read_permission(self):
+        if os.geteuid() == 0:
+            self.skipTest("root는 읽기 권한과 상관없이 읽는다")
+        record = self.fixture.penguin_a / "cycles" / "done-a" / "record.md"
+        record.chmod(0)
+        self.addCleanup(record.chmod, 0o644)
+        status = self.build_status()
+        self.assert_only_cycle_has_error(status, 0, "done-a")
+        broken = [cycle for cycle in status["harnesses"][0]["cycles"] if cycle["name"] == "done-a"][0]
+        self.assertTrue(broken["error"].startswith("읽을 수 없습니다"))
+        self.assertEqual((broken["state"], broken["task"], broken["started_at"], broken["running_agents"]), ("-", "-", None, []))
+
+    def test_record_with_broken_content(self):
+        record = self.fixture.penguin_a / "cycles" / "done-a" / "record.md"
+        record.write_bytes(b"\xff\xfe\x00 broken \x80")
+        status = self.build_status()
+        self.assert_only_cycle_has_error(status, 0, "done-a")
+        broken = [cycle for cycle in status["harnesses"][0]["cycles"] if cycle["name"] == "done-a"][0]
+        self.assertEqual(broken["error"], "record.md에 현재 위치가 없습니다")
+
+    def test_activity_log_is_a_folder(self):
+        (self.fixture.penguin_b / "cycles" / "coupon" / "activity.log").mkdir()
+        status = self.build_status()
+        self.assert_only_cycle_has_error(status, 1, "coupon")
+        same_name_other_harness = [c for c in status["harnesses"][0]["cycles"] if c["name"] == "coupon"][0]
+        self.assertIsNone(same_name_other_harness["error"])
+
+    def test_activity_log_without_read_permission(self):
+        if os.geteuid() == 0:
+            self.skipTest("root는 읽기 권한과 상관없이 읽는다")
+        activity_log = self.fixture.penguin_a / "cycles" / "coupon" / "activity.log"
+        activity_log.chmod(0)
+        self.addCleanup(activity_log.chmod, 0o644)
+        self.assert_only_cycle_has_error(self.build_status(), 0, "coupon")
+
+    def test_detail_of_unreadable_cycle_keeps_error(self):
+        (self.fixture.penguin_b / "cycles" / "coupon" / "activity.log").mkdir()
+        detail = snapshot.build_cycle_detail(str(self.fixture.penguin_b), "coupon", self.now, is_claude_running=is_claude_pid)
+        self.assertTrue(detail["error"].startswith("읽을 수 없습니다"))
+        self.assertEqual((detail["history"], detail["recent_actions"]), ([], []))
+
+    def test_missing_position_keeps_other_values(self):
+        record = self.fixture.penguin_a / "cycles" / "coupon" / "record.md"
+        text = record.read_text(encoding="utf-8").replace("## 현재 위치", "## 어딘가")
+        record.write_text(text, encoding="utf-8")
+        coupon = [c for c in self.build_status()["harnesses"][0]["cycles"] if c["name"] == "coupon"][0]
+        self.assertEqual(coupon["error"], "record.md에 현재 위치가 없습니다")
+        self.assertEqual(coupon["started_at"], "2026-12-03T15:40:00")
+        self.assertEqual(coupon["state"], "-")
 
 
 if __name__ == "__main__":

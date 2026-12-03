@@ -5,6 +5,7 @@ import os
 import shutil
 import signal
 import socket
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -13,10 +14,10 @@ from pathlib import Path
 from urllib.parse import quote
 
 import support
-from harness_monitor import daemon, service
-from harness_monitor.service import is_monitor_service_command, is_process_alive
+from developer_harness_monitor import daemon, service
+from developer_harness_monitor.service import is_monitor_service_command, is_process_alive
 
-TIME_DEPENDENT_CYCLE_KEYS = ("idle_seconds",)
+TIME_DEPENDENT_CYCLE_KEYS = ("idle_seconds", "duration_seconds")
 
 
 def find_unused_port() -> int:
@@ -80,7 +81,7 @@ class LifecycleTest(DaemonTestCase):
         self.assertIn(str(pid), status.stdout)
 
         _, health = self.http_get_json(port, "/api/health")
-        self.assertEqual(health["app"], "harness-monitor")
+        self.assertEqual(health["app"], "developer-harness-monitor")
         self.assertEqual(health["pid"], pid)
 
         again = self.run_cli("daemon", "start")
@@ -220,6 +221,104 @@ class CliUsesApiTest(DaemonTestCase):
 
 
 @unittest.skipUnless(sys.platform.startswith("linux"), "응답하지 않는 데몬은 /proc가 있는 Linux에서만 알아본다")
+class ServiceWorkingFolderTest(DaemonTestCase):
+    def test_service_runs_in_config_dir_and_survives_removed_launch_folder(self):
+        launch_folder = self.root / "launch-folder"
+        launch_folder.mkdir()
+        self.addCleanup(self.stop_daemons)
+        completed = self.run_cli("daemon", "start", "--port", "0", cwd=launch_folder)
+        self.daemon_pids.append(self.read_daemon_info()["pid"])
+        self.assert_succeeded(completed)
+        pid = self.read_daemon_info()["pid"]
+        self.assertEqual(Path(os.readlink(f"/proc/{pid}/cwd")), self.config_dir.resolve())
+        shutil.rmtree(launch_folder)
+        port = self.read_daemon_info()["port"]
+        self.assertEqual(self.http_get(port, "/api/status")[0], 200)
+        self.assert_succeeded(self.run_cli("daemon", "stop", cwd=self.root))
+
+
+class TwoMonitorsTest(support.MonitorTestCase):
+    """설정 폴더가 다른 모니터 두 벌은 서로의 하네스, 상태 파일, 로그, 프로세스와 상관없다."""
+
+    def setUp(self):
+        super().setUp()
+        self.service_pids = []
+        self.other_config_dir = self.root / "config-other"
+        self.addCleanup(self.stop_all_services)
+        self.penguin = support.make_harness(self.harnesses_root, name="펭귄", folder_name="penguin")
+        self.bear = support.make_harness(self.harnesses_root, name="곰", folder_name="bear")
+        support.make_cycle(self.penguin, "coupon")
+        support.make_cycle(self.bear, "honey")
+        self.assert_succeeded(self.run_in(self.config_dir, "add", str(self.penguin)))
+        self.assert_succeeded(self.run_in(self.other_config_dir, "add", str(self.bear)))
+
+    def run_in(self, config_dir, *args: str):
+        command = [sys.executable, str(support.EXECUTABLE), "--config-dir", str(config_dir), *args]
+        return subprocess.run(
+            command, env=self.environment, capture_output=True, text=True, timeout=support.CLI_TIMEOUT_SECONDS
+        )
+
+    def start_in(self, config_dir, service_command: str, info_file: str) -> int:
+        completed = self.run_in(config_dir, service_command, "start", "--port", "0")
+        info_path = Path(config_dir) / info_file
+        if info_path.exists():
+            self.service_pids.append(json.loads(info_path.read_text(encoding="utf-8"))["pid"])
+        self.assert_succeeded(completed)
+        return json.loads(info_path.read_text(encoding="utf-8"))["port"]
+
+    def stop_all_services(self):
+        for config_dir in (self.config_dir, self.other_config_dir):
+            for service_command in ("web", "daemon"):
+                try:
+                    self.run_in(config_dir, service_command, "stop")
+                except subprocess.TimeoutExpired:
+                    pass
+        for pid in self.service_pids:
+            if is_process_alive(pid):
+                support.kill_process_group(pid)
+
+    def labels_of(self, port: int) -> list:
+        _, status = self.http_get_json(port, "/api/status")
+        return [harness["label"] for harness in status["harnesses"]]
+
+    def test_each_monitor_shows_only_its_own_harness(self):
+        ports = {
+            (config_dir, service_command): self.start_in(config_dir, service_command, f"{service_command}.json")
+            for config_dir in (self.config_dir, self.other_config_dir)
+            for service_command in ("daemon", "web")
+        }
+        for (config_dir, service_command), port in ports.items():
+            expected = ["개발자 펭귄"] if config_dir == self.config_dir else ["개발자 곰"]
+            with self.subTest(config_dir=config_dir.name, service=service_command):
+                self.assertEqual(self.labels_of(port), expected)
+        for config_dir in (self.config_dir, self.other_config_dir):
+            for file_name in ("daemon.json", "web.json", "daemon.log", "web.log"):
+                self.assertTrue((config_dir / file_name).exists(), f"{config_dir.name}/{file_name}")
+        self.assertEqual(len({info["pid"] for info in self.service_infos()}), 4)
+
+    def service_infos(self) -> list:
+        return [
+            json.loads((config_dir / file_name).read_text(encoding="utf-8"))
+            for config_dir in (self.config_dir, self.other_config_dir)
+            for file_name in ("daemon.json", "web.json")
+        ]
+
+    def test_stopping_one_monitor_leaves_the_other_running(self):
+        daemon_port = self.start_in(self.config_dir, "daemon", "daemon.json")
+        web_port = self.start_in(self.config_dir, "web", "web.json")
+        other_daemon_port = self.start_in(self.other_config_dir, "daemon", "daemon.json")
+        other_web_port = self.start_in(self.other_config_dir, "web", "web.json")
+        self.assert_succeeded(self.run_in(self.config_dir, "daemon", "stop"))
+        self.assertEqual(self.labels_of(other_daemon_port), ["개발자 곰"])
+        self.assertEqual(self.labels_of(other_web_port), ["개발자 곰"])
+        self.assertEqual(self.labels_of(web_port), ["개발자 펭귄"])
+        self.assert_succeeded(self.run_in(self.config_dir, "web", "stop"))
+        self.assertEqual(self.labels_of(other_daemon_port), ["개발자 곰"])
+        self.assertEqual(self.labels_of(other_web_port), ["개발자 곰"])
+        with self.assertRaises(OSError):
+            self.http_get(daemon_port, "/api/status")
+
+
 class UnresponsiveDaemonTest(DaemonTestCase):
     def test_start_refuses_status_reports_and_stop_kills(self):
         self.start_daemon()
@@ -229,7 +328,7 @@ class UnresponsiveDaemonTest(DaemonTestCase):
 
         start = self.run_cli("daemon", "start")
         self.assertEqual(start.returncode, 1)
-        self.assertIn("harness-monitor daemon stop", start.stderr)
+        self.assertIn("developer-harness-monitor daemon stop", start.stderr)
         self.assertEqual(self.read_daemon_info()["pid"], pid)
         self.assertEqual(find_monitor_daemon_pids(self.config_dir), [pid])
 
@@ -373,7 +472,7 @@ class ByteSizeRotatingFileHandlerTest(unittest.TestCase):
     def test_measures_korean_lines_in_bytes(self):
         config_dir = Path(tempfile.mkdtemp())
         self.addCleanup(shutil.rmtree, config_dir, ignore_errors=True)
-        logger = logging.getLogger("harness_monitor.test.byte_size")
+        logger = logging.getLogger("developer_harness_monitor.test.byte_size")
         logger.propagate = False
         handler = service.ByteSizeRotatingFileHandler(
             config_dir / "daemon.log", maxBytes=self.MAX_BYTES, backupCount=self.BACKUP_COUNT, encoding="utf-8"

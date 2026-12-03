@@ -1,0 +1,9 @@
+#!/usr/bin/env python3
+"""developer-harness-monitor 설치 파일. 사용법은 README.md의 "설치"에 있다."""
+
+import sys
+
+from developer_harness_monitor.installer import main
+
+if __name__ == "__main__":
+    sys.exit(main())

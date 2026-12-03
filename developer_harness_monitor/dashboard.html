@@ -1,0 +1,612 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>developer-harness-monitor</title>
+<style>
+  :root {
+    --text: #1f2328;
+    --muted: #656d76;
+    --border: #d0d7de;
+    --header-background: #f6f8fa;
+    --crashed-background: #ffcecb;
+    --waiting-background: #fff8c5;
+    --human-turn-background: #ddf4ff;
+    --error-background: #ffebe9;
+    --idle-text: #8c959f;
+  }
+  body {
+    margin: 24px;
+    font-family: -apple-system, "Segoe UI", "Noto Sans KR", sans-serif;
+    font-size: 14px;
+    color: var(--text);
+  }
+  h1 { font-size: 20px; margin: 0 0 12px; }
+  .toolbar { display: flex; gap: 16px; align-items: center; margin-bottom: 12px; color: var(--muted); }
+  .error-message { color: #cf222e; font-weight: 600; }
+  table { border-collapse: collapse; width: 100%; }
+  th, td { border-bottom: 1px solid var(--border); padding: 6px 8px; text-align: left; vertical-align: top; }
+  th { background: var(--header-background); white-space: nowrap; }
+  td.last-activity { font-family: ui-monospace, "SFMono-Regular", monospace; font-size: 12px; white-space: nowrap; }
+  td.current-action { font-family: ui-monospace, "SFMono-Regular", monospace; font-size: 12px; word-break: break-all; }
+  td.session { white-space: nowrap; }
+  td.report { font-size: 12px; color: var(--muted); }
+  .cell-subtext { font-size: 12px; color: var(--muted); }
+  tr.session-crashed td { background: var(--crashed-background); }
+  tr.session-crashed td.session { font-weight: 600; }
+  tr.session-waiting td { background: var(--waiting-background); }
+  tr.session-human-turn td { background: var(--human-turn-background); }
+  tr.harness-error td { background: var(--error-background); }
+  tr.idle td { color: var(--idle-text); }
+  .legend span { padding: 2px 6px; margin-right: 8px; }
+  .legend .session-crashed { background: var(--crashed-background); }
+  .legend .session-waiting { background: var(--waiting-background); }
+  .legend .session-human-turn { background: var(--human-turn-background); }
+  .legend .harness-error { background: var(--error-background); }
+  nav { margin-bottom: 12px; }
+  nav a { margin-right: 16px; }
+  h1 a { color: inherit; text-decoration: none; }
+  h2 { font-size: 16px; margin: 0 0 4px; }
+  h3 { font-size: 14px; margin: 12px 0 4px; }
+  .harness-card { border: 1px solid var(--border); border-radius: 6px; padding: 12px 16px; margin-bottom: 16px; }
+  .harness-path { font-weight: 400; font-size: 12px; color: var(--muted); margin-left: 8px; }
+  tr.date-row td { background: var(--header-background); font-weight: 600; }
+  tr.cycle-error td { background: var(--error-background); }
+  .fact-list { display: grid; grid-template-columns: max-content 1fr; gap: 4px 16px; margin: 0 0 12px; }
+  .fact-list dt { color: var(--muted); }
+  .fact-list dd { margin: 0; word-break: break-all; }
+  pre.report-text { white-space: pre-wrap; background: var(--header-background); padding: 8px; }
+</style>
+</head>
+<body>
+<h1><a href="#/">developer-harness-monitor</a></h1>
+<nav>
+  <a href="#/" id="nav-harnesses">하네스별 보기</a>
+  <a href="#/cycles" id="nav-cycles">사이클 표</a>
+</nav>
+<div class="toolbar">
+  <span>마지막 갱신: <span id="updated-at">-</span></span>
+  <span id="source-text"></span>
+  <span id="error-message" class="error-message"></span>
+</div>
+<p id="empty-message"></p>
+
+<section id="view-harnesses" hidden>
+  <div id="harness-cards"></div>
+</section>
+
+<section id="view-cycles" hidden>
+  <div class="toolbar">
+    <label><input type="checkbox" id="include-finished"> 끝난 사이클 포함</label>
+  </div>
+  <p class="legend">
+    <span class="session-crashed">비정상 종료</span><span class="session-waiting">권한·입력 대기</span><span class="session-human-turn">사람 차례</span><span class="harness-error">하네스 오류</span>
+  </p>
+  <table>
+    <thead>
+      <tr>
+        <th>하네스</th><th>사이클</th><th>시작</th><th>작업</th><th>단계</th><th>회차</th>
+        <th>상태</th><th>세션</th><th>피드백</th><th>에이전트</th><th>마지막 활동</th><th>지금 하는 일</th>
+      </tr>
+    </thead>
+    <tbody id="cycle-rows"></tbody>
+  </table>
+</section>
+
+<section id="view-cycle" hidden>
+  <p><a href="#/" id="back-to-harnesses">← 하네스 보기로 돌아가기</a></p>
+  <h2 id="cycle-title"></h2>
+  <div id="cycle-detail"></div>
+</section>
+<script>
+  "use strict";
+
+  const REFRESH_SECONDS = 3;
+  const EMPTY_CELL = "-";
+  const IDLE_STATE = "쉬는 중";
+  const EVENT_LABELS = {
+    session_start: "세션 시작",
+    session_end: "세션 끝",
+    turn_start: "턴 시작",
+    turn_end: "턴 끝",
+    turn_error: "API 오류",
+    notification: "알림",
+    agent_start: "시작",
+    agent_stop: "끝",
+    blocked: "막힘",
+    report: "보고",
+  };
+  const SOURCE_TEXTS = {
+    daemon: "데몬에서 받음",
+    local: "데몬이 꺼져 있어 하네스 파일을 직접 읽음",
+  };
+  const SESSION_UNKNOWN = "알 수 없음";
+  const UNKNOWN_DATE_TEXT = "시작 시각 없음";
+  const NO_HARNESS_TEXT = "등록한 하네스가 없습니다. developer-harness-monitor add <하네스 폴더>로 등록합니다.";
+  // 진행 중인 사이클에서 사람이 봐야 하는 세션 상태와 그 줄의 강조 클래스
+  const SESSION_ROW_CLASSES = {
+    "비정상 종료": "session-crashed",
+    "권한 대기": "session-waiting",
+    "입력 대기": "session-waiting",
+    "사람 차례": "session-human-turn",
+  };
+  const VIEW_HARNESSES = "harnesses";
+  const VIEW_CYCLES = "cycles";
+  const VIEW_CYCLE = "cycle";
+  const CYCLES_COLUMN_COUNT = 12;
+  const IN_PROGRESS_COLUMN_COUNT = 10;
+  const FINISHED_COLUMN_COUNT = 6;
+
+  const includeFinishedBox = document.getElementById("include-finished");
+  const updatedAtText = document.getElementById("updated-at");
+  const sourceText = document.getElementById("source-text");
+  const errorMessageText = document.getElementById("error-message");
+  const emptyMessageText = document.getElementById("empty-message");
+  const harnessCardsBox = document.getElementById("harness-cards");
+  const cycleRowsBody = document.getElementById("cycle-rows");
+  const cycleTitleText = document.getElementById("cycle-title");
+  const cycleDetailBox = document.getElementById("cycle-detail");
+  const viewSections = {
+    [VIEW_HARNESSES]: document.getElementById("view-harnesses"),
+    [VIEW_CYCLES]: document.getElementById("view-cycles"),
+    [VIEW_CYCLE]: document.getElementById("view-cycle"),
+  };
+
+  function formatElapsed(seconds) {
+    const minutes = Math.floor(seconds / 60);
+    const hours = Math.floor(minutes / 60);
+    const days = Math.floor(hours / 24);
+    if (days > 0) return `${days}일`;
+    if (hours > 0) return `${hours}시간 ${minutes % 60}분`;
+    if (minutes > 0) return `${minutes}분`;
+    return `${seconds}초`;
+  }
+
+  function formatClock(timeText) {
+    const [datePart, clockPart] = timeText.split("T");
+    const today = new Date();
+    const todayText = [
+      today.getFullYear(),
+      String(today.getMonth() + 1).padStart(2, "0"),
+      String(today.getDate()).padStart(2, "0"),
+    ].join("-");
+    if (datePart === todayText) return clockPart;
+    return `${datePart.slice(5)} ${clockPart.slice(0, 5)}`;
+  }
+
+  // 시작, 끝 칸: "2026-12-03 15:40". 시각이 없으면 "-".
+  function formatMoment(timeText) {
+    if (!timeText) return EMPTY_CELL;
+    return `${timeText.slice(0, 10)} ${timeText.slice(11, 16)}`;
+  }
+
+  function formatDuration(seconds) {
+    return seconds === null || seconds === undefined ? EMPTY_CELL : formatElapsed(seconds);
+  }
+
+  // 날짜 구분 줄의 글: "2026-12-03". 시작 시각이 없으면 "시작 시각 없음".
+  function describeStartDate(cycle) {
+    return cycle.started_at ? cycle.started_at.slice(0, 10) : UNKNOWN_DATE_TEXT;
+  }
+
+  // 상태 칸: 사이클을 읽지 못했으면 "오류: <이유>", 아니면 사이클 상태.
+  function describeCycleState(cycle) {
+    return cycle.error ? `오류: ${cycle.error}` : cycle.state;
+  }
+
+  // 요구사항 줄: "요구사항 · workspace/shop (feature/x)"
+  function describeCycleTarget(cycle) {
+    const options = cycle.options || {};
+    const repository = options["대상 저장소"] || EMPTY_CELL;
+    const branch = options["브랜치"] || EMPTY_CELL;
+    return `${cycle.requirement || EMPTY_CELL} · ${repository} (${branch})`;
+  }
+
+  // 마지막 활동 칸: "02:10:53 12초 전"
+  function describeLastActivity(cycle) {
+    const activity = cycle.last_activity;
+    if (!activity) return EMPTY_CELL;
+    const parts = [formatClock(activity.time)];
+    if (cycle.idle_seconds !== null) parts.push(`${formatElapsed(cycle.idle_seconds)} 전`);
+    return parts.join(" ");
+  }
+
+  // 마지막 활동 칸에 마우스를 올리면 보이는, 무엇을 했는지 설명하는 글: "design-agent Read 보고서.md"
+  function describeLastActivityDetail(cycle) {
+    const activity = cycle.last_activity;
+    if (!activity) return "";
+    const parts = [activity.agent, activity.tool, EVENT_LABELS[activity.event], activity.detail, activity.target];
+    return parts.filter(Boolean).join(" ");
+  }
+
+  // 지금 하는 일 칸: 설명이 있고 대상에 들어 있지 않으면 첫 줄에 설명, 그 아래 작은 글로 대상. 아니면 대상 한 줄.
+  function describeCurrentAction(cycle) {
+    const action = cycle.current_action;
+    if (!action) return EMPTY_CELL;
+    const description = action.description;
+    const target = action.target;
+    if (description && (!target || !target.includes(description))) {
+      return { text: description, subtext: target || "", className: "current-action" };
+    }
+    return { text: target || EMPTY_CELL, subtext: "", className: "current-action" };
+  }
+
+  // 마지막 보고 줄: "마지막 보고 (design-agent · 02:10:53) 설계를 끝냈다."
+  function describeLastReport(report) {
+    return `마지막 보고 (${report.agent || EMPTY_CELL} · ${formatClock(report.time)}) ${report.report}`;
+  }
+
+  function describeFeedback(feedback) {
+    return feedback ? `${feedback.developer}/${feedback.human}` : EMPTY_CELL;
+  }
+
+  function describeRunningAgents(cycle) {
+    return cycle.running_agents.map((agent) => agent.agent || EMPTY_CELL).join(",") || EMPTY_CELL;
+  }
+
+  // 근거 줄: "프로세스 996003 · 02:10:53". 알 수 없음이면 기록의 pid 값과 상관없이 "프로세스 ID 없음".
+  // 기록이 없거나 읽지 못해 시각이 없으면 빈 글.
+  function describeSessionEvidence(session) {
+    if (!session.time) return "";
+    const clock = formatClock(session.time);
+    if (session.state === SESSION_UNKNOWN) return `프로세스 ID 없음 · ${clock}`;
+    return `프로세스 ${session.pid} · ${clock}`;
+  }
+
+  function sessionRowClass(cycle) {
+    if (cycle.error) return "cycle-error";
+    if (cycle.is_finished) return "";
+    return SESSION_ROW_CLASSES[cycle.session.state] || "";
+  }
+
+  // 사이클 화면으로 가는 주소. 하네스 경로와 사이클 이름은 encodeURIComponent로 넣는다.
+  function cycleLinkHref(harness, cycle) {
+    return `#/cycle?harness=${encodeURIComponent(harness.path)}&cycle=${encodeURIComponent(cycle.name)}`;
+  }
+
+  // target, detail, report에는 명령 문자열이나 에이전트의 글이 그대로 들어 있다. HTML로 해석해 넣으면 스크립트가
+  // 실행될 수 있어 textContent만 쓴다.
+  function appendLine(cell, text, lineClass) {
+    const line = document.createElement("div");
+    if (lineClass) line.className = lineClass;
+    line.textContent = text;
+    cell.appendChild(line);
+  }
+
+  // cellValue는 문자열이거나, 두 줄 칸인 { text, subtext, className, title }이거나, 링크 칸인 { text, href, subtext }이다.
+  function makeCell(cellValue) {
+    const cell = document.createElement("td");
+    if (typeof cellValue === "string") {
+      cell.textContent = cellValue;
+      return cell;
+    }
+    if (cellValue.className) cell.className = cellValue.className;
+    if (cellValue.title) cell.title = cellValue.title;
+    if (cellValue.href) {
+      const link = document.createElement("a");
+      link.href = cellValue.href;
+      link.textContent = cellValue.text;
+      const line = document.createElement("div");
+      line.appendChild(link);
+      cell.appendChild(line);
+    } else {
+      appendLine(cell, cellValue.text);
+    }
+    if (cellValue.subtext) appendLine(cell, cellValue.subtext, "cell-subtext");
+    return cell;
+  }
+
+  function makeRow(cells, rowClass) {
+    const row = document.createElement("tr");
+    if (rowClass) row.className = rowClass;
+    cells.forEach((cellValue) => row.appendChild(makeCell(cellValue)));
+    return row;
+  }
+
+  function makeSpanningRow(text, columnCount, cellClass, rowClass) {
+    const row = document.createElement("tr");
+    if (rowClass) row.className = rowClass;
+    const cell = document.createElement("td");
+    if (cellClass) cell.className = cellClass;
+    cell.colSpan = columnCount;
+    cell.textContent = text;
+    row.appendChild(cell);
+    return row;
+  }
+
+  function makeTable(headers, rows) {
+    const table = document.createElement("table");
+    const headerRow = document.createElement("tr");
+    headers.forEach((header) => {
+      const cell = document.createElement("th");
+      cell.textContent = header;
+      headerRow.appendChild(cell);
+    });
+    const head = document.createElement("thead");
+    head.appendChild(headerRow);
+    const body = document.createElement("tbody");
+    body.replaceChildren(...rows);
+    table.append(head, body);
+    return table;
+  }
+
+  function makeElement(tagName, text, className) {
+    const element = document.createElement(tagName);
+    element.textContent = text;
+    if (className) element.className = className;
+    return element;
+  }
+
+  // ---------- 사이클 표 화면 (#/cycles) ----------
+
+  function cycleTableCells(harness, cycle) {
+    return [
+      harness.label,
+      { text: cycle.name, href: cycleLinkHref(harness, cycle) },
+      formatMoment(cycle.started_at),
+      cycle.task,
+      cycle.stage,
+      `${cycle.round} ${cycle.version}`,
+      describeCycleState(cycle),
+      { text: cycle.session.state, subtext: describeSessionEvidence(cycle.session), className: "session" },
+      describeFeedback(cycle.feedback),
+      describeRunningAgents(cycle),
+      { text: describeLastActivity(cycle), title: describeLastActivityDetail(cycle), className: "last-activity" },
+      describeCurrentAction(cycle),
+    ];
+  }
+
+  function harnessOnlyCells(harness, stateText) {
+    const cells = new Array(CYCLES_COLUMN_COUNT).fill(EMPTY_CELL);
+    cells[0] = harness.label;
+    cells[6] = stateText;
+    return cells;
+  }
+
+  // 모든 하네스의 사이클을 시작 시각 최신순으로. 같으면 하네스 label, 사이클 이름순. 시작 시각이 없으면 맨 뒤.
+  function sortCyclesNewestFirst(harnesses) {
+    const pairs = harnesses.flatMap((harness) => harness.cycles.map((cycle) => ({ harness, cycle })));
+    pairs.sort((first, second) => {
+      const firstStarted = first.cycle.started_at || "";
+      const secondStarted = second.cycle.started_at || "";
+      if (firstStarted !== secondStarted) return firstStarted < secondStarted ? 1 : -1;
+      const firstKey = `${first.harness.label}\u0000${first.cycle.name}`;
+      const secondKey = `${second.harness.label}\u0000${second.cycle.name}`;
+      return firstKey < secondKey ? -1 : firstKey > secondKey ? 1 : 0;
+    });
+    return pairs;
+  }
+
+  function makeCycleTableRows(harness, cycle) {
+    const rowClass = sessionRowClass(cycle);
+    const rows = [makeRow(cycleTableCells(harness, cycle), rowClass)];
+    if (cycle.last_report) {
+      rows.push(makeSpanningRow(describeLastReport(cycle.last_report), CYCLES_COLUMN_COUNT, "report", rowClass));
+    }
+    return rows;
+  }
+
+  function makeHarnessOnlyRows(harnesses) {
+    const rows = [];
+    harnesses.forEach((harness) => {
+      if (harness.error) rows.push(makeRow(harnessOnlyCells(harness, `오류: ${harness.error}`), "harness-error"));
+      else if (harness.cycles.length === 0) rows.push(makeRow(harnessOnlyCells(harness, IDLE_STATE), "idle"));
+    });
+    return rows;
+  }
+
+  function renderCyclesView(status) {
+    const cycleRows = sortCyclesNewestFirst(status.harnesses).flatMap(({ harness, cycle }) =>
+      makeCycleTableRows(harness, cycle)
+    );
+    cycleRowsBody.replaceChildren(...cycleRows, ...makeHarnessOnlyRows(status.harnesses));
+  }
+
+  // ---------- 하네스별 보기 화면 (#/) ----------
+
+  function inProgressCells(harness, cycle) {
+    return [
+      { text: cycle.name, href: cycleLinkHref(harness, cycle), subtext: describeCycleTarget(cycle) },
+      describeCycleState(cycle),
+      `${cycle.task} ${cycle.stage} ${cycle.round} ${cycle.version}`,
+      { text: cycle.session.state, subtext: describeSessionEvidence(cycle.session), className: "session" },
+      describeFeedback(cycle.feedback),
+      describeRunningAgents(cycle),
+      { text: describeLastActivity(cycle), title: describeLastActivityDetail(cycle), className: "last-activity" },
+      describeCurrentAction(cycle),
+      formatMoment(cycle.started_at),
+      formatDuration(cycle.duration_seconds),
+    ];
+  }
+
+  function finishedCells(harness, cycle) {
+    return [
+      formatMoment(cycle.started_at),
+      formatMoment(cycle.ended_at),
+      formatDuration(cycle.duration_seconds),
+      { text: cycle.name, href: cycleLinkHref(harness, cycle), subtext: describeCycleTarget(cycle) },
+      cycle.state,
+      describeFeedback(cycle.feedback),
+    ];
+  }
+
+  function makeInProgressSection(harness, cycles) {
+    const rows = cycles.flatMap((cycle) => {
+      const rowClass = sessionRowClass(cycle);
+      const cycleRows = [makeRow(inProgressCells(harness, cycle), rowClass)];
+      if (cycle.last_report) {
+        cycleRows.push(makeSpanningRow(describeLastReport(cycle.last_report), IN_PROGRESS_COLUMN_COUNT, "report", rowClass));
+      }
+      return cycleRows;
+    });
+    const headers = ["사이클", "상태", "위치", "세션", "피드백", "에이전트", "마지막 활동", "지금 하는 일", "시작", "걸린 시간"];
+    return [makeElement("h3", "진행 중"), makeTable(headers, rows)];
+  }
+
+  function makeFinishedSection(harness, cycles) {
+    const rows = [];
+    let previousDate = null;
+    cycles.forEach((cycle) => {
+      const dateText = describeStartDate(cycle);
+      if (dateText !== previousDate) {
+        rows.push(makeSpanningRow(dateText, FINISHED_COLUMN_COUNT, "", "date-row"));
+        previousDate = dateText;
+      }
+      rows.push(makeRow(finishedCells(harness, cycle), cycle.error ? "cycle-error" : ""));
+    });
+    const headers = ["시작", "끝", "걸린 시간", "사이클", "결과", "피드백"];
+    return [makeElement("h3", "끝난 사이클"), makeTable(headers, rows)];
+  }
+
+  function makeHarnessCard(harness) {
+    const card = document.createElement("section");
+    card.className = "harness-card";
+    const title = makeElement("h2", harness.label);
+    title.appendChild(makeElement("span", harness.path, "harness-path"));
+    card.appendChild(title);
+    if (harness.error) {
+      card.appendChild(makeElement("p", `오류: ${harness.error}`, "error-message"));
+      return card;
+    }
+    const inProgress = harness.cycles.filter((cycle) => !cycle.is_finished);
+    const finished = harness.cycles.filter((cycle) => cycle.is_finished);
+    if (harness.cycles.length === 0) card.appendChild(makeElement("p", "사이클이 없습니다."));
+    if (inProgress.length > 0) card.append(...makeInProgressSection(harness, inProgress));
+    if (finished.length > 0) card.append(...makeFinishedSection(harness, finished));
+    return card;
+  }
+
+  function renderHarnessesView(status) {
+    harnessCardsBox.replaceChildren(...status.harnesses.map(makeHarnessCard));
+  }
+
+  // ---------- 사이클 화면 (#/cycle?harness=<경로>&cycle=<이름>) ----------
+
+  function describePosition(cycle) {
+    return `작업 ${cycle.task} · 단계 ${cycle.stage} · 회차 ${cycle.round} · 버전 ${cycle.version}`;
+  }
+
+  function describeSession(session) {
+    const evidence = describeSessionEvidence(session);
+    return evidence ? `${session.state} (${evidence})` : session.state;
+  }
+
+  function describeRunningAgent(agent) {
+    return `${agent.agent || EMPTY_CELL} (${agent.agent_id || EMPTY_CELL}) ${formatClock(agent.since)}부터`;
+  }
+
+  function describeRecentAction(action) {
+    const parts = [formatClock(action.time), action.agent, action.tool, EVENT_LABELS[action.event], action.description, action.target];
+    return parts.filter(Boolean).join(" ");
+  }
+
+  function makeFactList(facts) {
+    const list = document.createElement("dl");
+    list.className = "fact-list";
+    facts.forEach(([name, value]) => list.append(makeElement("dt", name), makeElement("dd", value)));
+    return list;
+  }
+
+  function makeTextList(title, lines) {
+    const list = document.createElement("ul");
+    list.append(...(lines.length > 0 ? lines : ["없음"]).map((line) => makeElement("li", line)));
+    return [makeElement("h3", title), list];
+  }
+
+  function renderCycleView(detail) {
+    const options = detail.options || {};
+    cycleTitleText.textContent = `${detail.harness.label} / ${detail.name}`;
+    const facts = [
+      ["요구사항", detail.requirement || EMPTY_CELL],
+      ["대상 저장소", `${options["대상 저장소"] || EMPTY_CELL} (브랜치 ${options["브랜치"] || EMPTY_CELL})`],
+      ["검토 모드", `설계 ${options["설계 검토"] || EMPTY_CELL} · 결과 ${options["결과 검토"] || EMPTY_CELL}`],
+      ["검사 명령", options["검사 명령"] || EMPTY_CELL],
+      ["시작", formatMoment(detail.started_at)],
+      ["끝", formatMoment(detail.ended_at)],
+      ["걸린 시간", formatDuration(detail.duration_seconds)],
+      ["위치", describePosition(detail)],
+      ["상태", detail.state],
+      ["세션", describeSession(detail.session)],
+      ["마지막 활동", `${describeLastActivity(detail)} ${describeLastActivityDetail(detail)}`.trim()],
+      ["--here 세션 ID", detail.session_id || EMPTY_CELL],
+    ];
+    if (detail.error) facts.unshift(["오류", detail.error]);
+    const historyRows = detail.history.map((row) =>
+      makeRow([row.time, row.task, row.version, row.action, row.actor, row.content])
+    );
+    const report = detail.last_report;
+    const reportNodes = [makeElement("h3", report ? `마지막 보고 (${report.agent || EMPTY_CELL} · ${formatClock(report.time)})` : "마지막 보고")];
+    reportNodes.push(report ? makeElement("pre", report.report, "report-text") : makeElement("p", "없음"));
+    cycleDetailBox.replaceChildren(
+      makeFactList(facts),
+      ...makeTextList("실행 중인 에이전트", detail.running_agents.map(describeRunningAgent)),
+      ...makeTextList("최근 행동", detail.recent_actions.map(describeRecentAction)),
+      ...reportNodes,
+      makeElement("h3", "이력"),
+      makeTable(["시각", "작업", "버전", "일", "누가", "내용"], historyRows)
+    );
+  }
+
+  // ---------- 화면 고르기와 새로 고침 ----------
+
+  // 주소의 해시로 화면을 정한다. "#/"는 하네스별 보기, "#/cycles"는 사이클 표, "#/cycle?harness=&cycle="는 사이클 하나.
+  function readRoute() {
+    const hash = window.location.hash.replace(/^#/, "");
+    const [path, queryText = ""] = hash.split("?");
+    const query = new URLSearchParams(queryText);
+    if (path === "/cycles") return { view: VIEW_CYCLES };
+    if (path === "/cycle") return { view: VIEW_CYCLE, harness: query.get("harness") || "", cycle: query.get("cycle") || "" };
+    return { view: VIEW_HARNESSES };
+  }
+
+  function showView(viewName) {
+    Object.entries(viewSections).forEach(([name, section]) => {
+      section.hidden = name !== viewName;
+    });
+  }
+
+  function buildApiPath(route) {
+    if (route.view === VIEW_CYCLE) {
+      return `/api/cycle?harness=${encodeURIComponent(route.harness)}&cycle=${encodeURIComponent(route.cycle)}`;
+    }
+    const includeFinished = route.view === VIEW_HARNESSES || includeFinishedBox.checked;
+    return includeFinished ? "/api/status?all=1" : "/api/status";
+  }
+
+  function renderStatus(route, status) {
+    emptyMessageText.textContent = status.harnesses.length === 0 ? NO_HARNESS_TEXT : "";
+    updatedAtText.textContent = status.generated_at.replace("T", " ");
+    sourceText.textContent = SOURCE_TEXTS[status.source] || "";
+    if (route.view === VIEW_CYCLES) renderCyclesView(status);
+    else renderHarnessesView(status);
+  }
+
+  async function refresh() {
+    const route = readRoute();
+    showView(route.view);
+    try {
+      const response = await fetch(buildApiPath(route), { cache: "no-store" });
+      const body = await response.json();
+      if (!response.ok) throw new Error(body.error || `HTTP ${response.status}`);
+      if (readRoute().view !== route.view) return;
+      if (route.view === VIEW_CYCLE) {
+        emptyMessageText.textContent = "";
+        updatedAtText.textContent = new Date().toLocaleTimeString();
+        renderCycleView(body);
+      } else {
+        renderStatus(route, body);
+      }
+      errorMessageText.textContent = "";
+    } catch (error) {
+      errorMessageText.textContent = `웹 서버 응답 실패: ${error.message}`;
+    }
+  }
+
+  includeFinishedBox.addEventListener("change", refresh);
+  window.addEventListener("hashchange", refresh);
+  refresh();
+  setInterval(refresh, REFRESH_SECONDS * 1000);
+</script>
+</body>
+</html>

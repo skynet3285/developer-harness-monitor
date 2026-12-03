@@ -1,15 +1,18 @@
 import datetime
 import json
+import re
 import shutil
+import subprocess
+import sys
 import unittest
 from datetime import timedelta
 
 import support
-from harness_monitor.cli import describe_action, describe_current_action, display_width, format_clock
+from developer_harness_monitor.cli import describe_action, describe_current_action, display_width, format_clock
 
-PS_HEADERS = ["하네스", "사이클", "작업", "단계", "회차", "상태", "세션", "피드백", "에이전트", "마지막 활동", "지금 하는 일"]
+PS_HEADERS = ["하네스", "사이클", "시작", "작업", "단계", "회차", "상태", "세션", "피드백", "에이전트", "마지막 활동", "지금 하는 일"]
 STATUS_KEYS = {"generated_at", "source", "include_finished", "harnesses"}
-HARNESS_KEYS = {"path", "name", "title", "error", "cycles"}
+HARNESS_KEYS = {"path", "name", "title", "label", "error", "cycles"}
 CYCLE_KEYS = {
     "name",
     "task",
@@ -19,6 +22,11 @@ CYCLE_KEYS = {
     "state",
     "feedback",
     "is_finished",
+    "started_at",
+    "ended_at",
+    "duration_seconds",
+    "requirement",
+    "error",
     "running_agents",
     "current_action",
     "last_report",
@@ -28,7 +36,7 @@ CYCLE_KEYS = {
     "session_id",
     "options",
 }
-CYCLE_DETAIL_KEYS = CYCLE_KEYS | {"harness", "requirement", "history", "recent_actions"}
+CYCLE_DETAIL_KEYS = CYCLE_KEYS | {"harness", "history", "recent_actions"}
 LOCAL_SOURCE_LINE = "데몬이 꺼져 있어 하네스 파일을 직접 읽음"
 CLEAR_SCREEN = "\033[2J\033[H"
 LONG_TARGET = "echo " + "아주 긴 명령 " * 20
@@ -389,8 +397,8 @@ class ShowTest(CliTestCase):
         lines = completed.stdout.splitlines()
         self.assertEqual(lines[0], "개발자 펭귄")
         self.assertIn(str(self.harness), completed.stdout)
-        self.find_line(lines, "coupon")
-        self.assertIn("완료", self.find_line(lines, "done"))
+        self.assertIn("작성 중", self.find_line(lines, "실행 구현 1 v1"))
+        self.assertIn("완료", self.find_line(lines, "2026-12-03 01:42  2026-12-03 01:42"))
 
     def test_show_unknown_harness(self):
         completed = self.run_cli("show", "여우")
@@ -527,7 +535,7 @@ class JsonTest(CliTestCase):
     def test_show_cycle_json(self):
         _, detail = self.run_json("show", "펭귄", "coupon", "--json")
         self.assertEqual(set(detail), CYCLE_DETAIL_KEYS)
-        self.assertEqual(detail["harness"], {"path": str(self.harness), "title": "개발자 펭귄"})
+        self.assertEqual(detail["harness"], {"path": str(self.harness), "title": "개발자 펭귄", "label": "개발자 펭귄"})
         self.assertEqual(detail["requirement"], "쿠폰을 만든다.")
 
 
@@ -601,7 +609,7 @@ class ConfigCommandTest(CliTestCase):
         self.assertEqual(self.read_config()["web_port"], 9100)
         self.assertEqual(self.read_config()["port"], 8765)
         self.assertIn("웹 포트: 9100", completed.stdout)
-        self.assertIn("harness-monitor web stop 뒤 harness-monitor web start", completed.stdout)
+        self.assertIn("developer-harness-monitor web stop 뒤 developer-harness-monitor web start", completed.stdout)
 
     def test_invalid_web_port(self):
         completed = self.run_cli("config", "--web-port", "70000")
@@ -638,3 +646,284 @@ class ReadOnlyTest(CliTestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+COLUMN_SEPARATOR = re.compile(r"\s{2,}")
+PENGUIN_A_LABEL = "개발자 펭귄 (penguin-a)"
+PENGUIN_B_LABEL = "개발자 펭귄 (penguin-b)"
+BEAR_LABEL = "개발자 곰"
+# 하네스 순서와 상관없이 시작 시각 최신순으로 늘어놓은 (하네스 label, 사이클)
+EXPECTED_PS_ORDER = [
+    (PENGUIN_A_LABEL, "coupon"),
+    (BEAR_LABEL, "bear-work"),
+    (PENGUIN_B_LABEL, "coupon"),
+    (PENGUIN_B_LABEL, "done-b"),
+    (PENGUIN_A_LABEL, "done-a"),
+    (BEAR_LABEL, "bear-stop"),
+    (PENGUIN_A_LABEL, "stopped-a"),
+    (PENGUIN_A_LABEL, "no-history"),
+    (PENGUIN_A_LABEL, "new-year"),
+]
+
+
+def split_cells(line: str) -> list:
+    return COLUMN_SEPARATOR.split(line.strip())
+
+
+class TimelineCliTestCase(support.MonitorTestCase):
+    def setUp(self):
+        super().setUp()
+        self.fixture = support.make_timeline_fixture(self.harnesses_root)
+        for path in self.fixture.paths:
+            self.assert_succeeded(self.run_cli("add", path))
+
+    def run_ok(self, *args: str, columns=None) -> list:
+        completed = self.run_cli(*args, columns=columns)
+        self.assert_succeeded(completed)
+        return completed.stdout.splitlines()
+
+    def split_blocks(self, lines: list) -> list:
+        """빈 줄로 나뉜 묶음. 마지막 묶음은 출처 줄이다."""
+        blocks = [[]]
+        for line in lines:
+            if line:
+                blocks[-1].append(line)
+            else:
+                blocks.append([])
+        return [block for block in blocks if block]
+
+    def find_row(self, lines: list, cycle_name: str) -> list:
+        rows = [split_cells(line) for line in lines if cycle_name in split_cells(line)]
+        self.assertEqual(len(rows), 1, "\n".join(lines))
+        return rows[0]
+
+
+class HistoryTest(TimelineCliTestCase):
+    def test_groups_follow_registration_order_with_blank_lines(self):
+        blocks = self.split_blocks(self.run_ok("history"))
+        heads = [block[0] for block in blocks[:-1]]
+        self.assertEqual(
+            heads,
+            [
+                f"{PENGUIN_A_LABEL} · {self.fixture.penguin_a}",
+                f"{PENGUIN_B_LABEL} · {self.fixture.penguin_b}",
+                f"{BEAR_LABEL} · {self.fixture.bear}",
+            ],
+        )
+        self.assertEqual(blocks[-1], [LOCAL_SOURCE_LINE])
+
+    def test_table_header_and_date_lines_of_a_harness(self):
+        penguin_a = self.split_blocks(self.run_ok("history"))[0]
+        self.assertEqual(
+            split_cells(penguin_a[1]),
+            ["시작", "끝", "걸린 시간", "사이클", "상태", "위치", "세션", "피드백", "지금 하는 일"],
+        )
+        date_lines = [line for line in penguin_a if re.fullmatch(r"\d{4}-\d{2}-\d{2}", line)]
+        self.assertEqual(date_lines, ["2026-12-03", "2026-12-02", "2026-12-01", "2026-11-20", "2025-12-31"])
+        self.assertEqual(penguin_a[2], "2026-12-03")
+
+    def test_cycle_rows(self):
+        penguin_a = self.split_blocks(self.run_ok("history"))[0]
+        coupon = self.find_row(penguin_a, "coupon")
+        self.assertEqual((coupon[0], coupon[1], coupon[3], coupon[4], coupon[5]), ("2026-12-03 15:40", "-", "coupon", "작성 중", "설계 - 1 v1"))
+        self.assertNotEqual(coupon[2], "-")
+        self.assertEqual(coupon[-1], "brief.md")
+        self.assertEqual(
+            self.find_row(penguin_a, "done-a"),
+            ["2026-12-02 09:10", "2026-12-02 11:02", "1시간 52분", "done-a", "완료", "-", "-", "1/0", "-"],
+        )
+        self.assertEqual(
+            self.find_row(penguin_a, "stopped-a")[:5],
+            ["2026-12-01 10:00", "2026-12-01 10:45", "45분", "stopped-a", "중지"],
+        )
+        self.assertEqual(self.find_row(penguin_a, "new-year")[:3], ["2025-12-31 23:50", "2026-01-01 00:20", "30분"])
+        self.assertEqual(self.find_row(penguin_a, "no-history")[:3], ["2026-11-20 08:00", "2026-11-20 08:00", "0초"])
+
+    def test_requirement_line_follows_each_cycle(self):
+        penguin_a = self.split_blocks(self.run_ok("history"))[0]
+        coupon_index = next(index for index, line in enumerate(penguin_a) if "coupon" in split_cells(line))
+        self.assertEqual(
+            penguin_a[coupon_index + 1].strip(), "쿠폰 정액 할인을 만든다. · workspace/shop-backend (feature/coupon)"
+        )
+        self.assertTrue(penguin_a[coupon_index + 1].startswith(" " * 18))
+        no_requirement = penguin_a[penguin_a.index(next(line for line in penguin_a if "stopped-a" in line)) + 1]
+        self.assertEqual(no_requirement.strip(), "- · workspace/shop-backend (feature/coupon)")
+
+    def test_harness_argument_selects_one_harness_by_label(self):
+        lines = self.run_ok("history", PENGUIN_B_LABEL)
+        blocks = self.split_blocks(lines)
+        self.assertEqual(len(blocks), 2)
+        self.assertTrue(blocks[0][0].startswith(PENGUIN_B_LABEL))
+        self.assertIn("다른 하네스의 쿠폰 · workspace/shop-backend (feature/coupon)", "\n".join(blocks[0]))
+        self.assertNotIn("done-a", "\n".join(lines))
+
+    def test_ambiguous_harness_name_is_rejected(self):
+        completed = self.run_cli("history", "펭귄")
+        self.assertEqual(completed.returncode, 1)
+        self.assertIn("모호", completed.stderr)
+
+    def test_json_of_one_harness_and_of_all(self):
+        one = json.loads(self.run_cli("history", PENGUIN_B_LABEL, "--json").stdout)
+        self.assertEqual((one["label"], one["path"]), (PENGUIN_B_LABEL, str(self.fixture.penguin_b)))
+        self.assertEqual([cycle["name"] for cycle in one["cycles"]], ["coupon", "done-b"])
+        everything = json.loads(self.run_cli("history", "--json").stdout)
+        self.assertTrue(everything["include_finished"])
+        self.assertEqual([harness["label"] for harness in everything["harnesses"]], [PENGUIN_A_LABEL, PENGUIN_B_LABEL, BEAR_LABEL])
+
+    def test_without_harnesses(self):
+        self.assert_succeeded(self.run_cli("remove", str(self.fixture.penguin_a)))
+        self.assert_succeeded(self.run_cli("remove", str(self.fixture.penguin_b)))
+        self.assert_succeeded(self.run_cli("remove", str(self.fixture.bear)))
+        self.assertIn("등록한 하네스가 없습니다", self.run_cli("history").stdout)
+
+    def test_harness_without_cycles(self):
+        empty = support.make_harness(self.harnesses_root, name="여우", folder_name="fox")
+        self.assert_succeeded(self.run_cli("add", str(empty)))
+        lines = self.run_ok("history", "여우")
+        self.assertEqual(lines[1], "사이클이 없습니다.")
+
+    def test_lines_are_cut_to_terminal_width(self):
+        completed = self.run_cli_in_terminal("history", PENGUIN_A_LABEL, columns=60)
+        self.assert_succeeded(completed)
+        target_lines = [line for line in completed.stdout.splitlines() if line.startswith(" " * 18)]
+        self.assertEqual(len(target_lines), 5)
+        for line in target_lines:
+            self.assertLessEqual(display_width(line), 60, line)
+        self.assertTrue(target_lines[0].endswith("…"), target_lines[0])
+
+    def test_daemon_source(self):
+        self.start_daemon()
+        lines = self.run_ok("history")
+        self.assertIn("데몬 http://127.0.0.1:", lines[-1])
+        self.assertEqual([line for line in lines if re.fullmatch(r"\d{4}-\d{2}-\d{2}", line)][:5],
+                         ["2026-12-03", "2026-12-02", "2026-12-01", "2026-11-20", "2025-12-31"])
+
+
+class TimelineShowTest(TimelineCliTestCase):
+    def test_show_harness_by_label_prints_name_path_and_table(self):
+        lines = self.run_ok("show", PENGUIN_B_LABEL)
+        self.assertEqual(lines[0], PENGUIN_B_LABEL)
+        self.assertEqual(lines[1], f"경로: {self.fixture.penguin_b}")
+        self.assertEqual(lines[2], "이름: 펭귄")
+        self.assertEqual(split_cells(lines[4])[:4], ["시작", "끝", "걸린 시간", "사이클"])
+        self.assertEqual(lines[5], "2026-12-03")
+        self.assertEqual(self.find_row(lines, "done-b")[:3], ["2026-12-02 14:00", "2026-12-02 15:30", "1시간 30분"])
+
+    def test_show_cycle_keeps_same_named_cycles_apart(self):
+        for harness_label, requirement in ((PENGUIN_A_LABEL, "쿠폰 정액 할인을 만든다."), (PENGUIN_B_LABEL, "다른 하네스의 쿠폰")):
+            with self.subTest(harness=harness_label):
+                lines = self.run_ok("show", harness_label, "coupon")
+                self.assertEqual(lines[0], f"{harness_label} / coupon")
+                self.assertEqual(lines[1], f"요구사항: {requirement}")
+
+    def test_show_cycle_times(self):
+        lines = self.run_ok("show", PENGUIN_B_LABEL, "done-b")
+        self.assertIn("시작: 2026-12-02 14:00", lines)
+        self.assertIn("끝: 2026-12-02 15:30", lines)
+        self.assertIn("걸린 시간: 1시간 30분", lines)
+        in_progress = self.run_ok("show", PENGUIN_B_LABEL, "coupon")
+        self.assertIn("시작: 2026-12-03 09:00", in_progress)
+        self.assertIn("끝: -", in_progress)
+
+    def test_ambiguous_name_for_show_is_rejected(self):
+        completed = self.run_cli("show", "펭귄", "coupon")
+        self.assertEqual(completed.returncode, 1)
+        self.assertIn("모호", completed.stderr)
+
+    def test_label_with_slash_works_with_and_without_daemon(self):
+        first = support.make_harness(self.harnesses_root, name="너구리", folder_name="group-a/work")
+        second = support.make_harness(self.harnesses_root, name="너구리", folder_name="group-b/work")
+        support.make_timed_cycle(first, "raccoon", datetime.datetime(2026, 12, 3, 8, 0), requirement="첫째")
+        support.make_timed_cycle(second, "raccoon", datetime.datetime(2026, 12, 3, 8, 0), requirement="둘째")
+        for harness in (first, second):
+            self.assert_succeeded(self.run_cli("add", str(harness)))
+        label = f"개발자 너구리 ({second})"
+        expected_lines = {"요구사항: 둘째", f"{label} / raccoon"}
+        local_lines = self.run_ok("show", label, "raccoon")
+        self.assertTrue(expected_lines <= set(local_lines))
+        self.assertEqual(self.run_ok("show", label)[0], label)
+        self.start_daemon()
+        daemon_lines = self.run_ok("show", label, "raccoon")
+        self.assertTrue(expected_lines <= set(daemon_lines))
+        self.assertIn("데몬 http://127.0.0.1:", daemon_lines[-1])
+        self.assertEqual(self.run_ok("show", label)[0], label)
+        self.assertIn("데몬 http://127.0.0.1:", self.run_ok("show", label)[-1])
+
+
+class TimelinePsTest(TimelineCliTestCase):
+    def ps_cells(self, *args) -> list:
+        return [split_cells(line) for line in self.run_ok(*args)]
+
+    def test_ps_all_is_ordered_across_harnesses_by_start_time(self):
+        rows = self.ps_cells("ps", "-a")
+        header, *cycle_rows = [row for row in rows if len(row) > 3]
+        self.assertEqual(header[:3], ["하네스", "사이클", "시작"])
+        self.assertEqual([(row[0], row[1]) for row in cycle_rows], EXPECTED_PS_ORDER)
+        self.assertEqual(cycle_rows[0][2], "2026-12-03 15:40")
+        self.assertEqual(cycle_rows[-1][2], "2025-12-31 23:50")
+
+    def test_ps_without_all_hides_finished_cycles(self):
+        rows = [row for row in self.ps_cells("ps") if len(row) > 3][1:]
+        self.assertEqual([(row[0], row[1]) for row in rows], EXPECTED_PS_ORDER[:3])
+
+    def test_watch_uses_the_same_order(self):
+        completed = self.run_cli("watch", "-a", "--count", "1")
+        self.assert_succeeded(completed)
+        lines = completed.stdout.replace(CLEAR_SCREEN, "").splitlines()
+        rows = [split_cells(line) for line in lines if len(split_cells(line)) > 3][1:]
+        self.assertEqual([(row[0], row[1]) for row in rows], EXPECTED_PS_ORDER)
+
+    def test_idle_and_broken_harness_rows_come_after_cycle_rows(self):
+        empty = support.make_harness(self.harnesses_root, name="여우", folder_name="fox")
+        self.assert_succeeded(self.run_cli("add", str(empty)))
+        shutil.rmtree(self.fixture.bear)
+        lines = self.run_ok("ps", "-a")
+        body = [split_cells(line) for line in lines[1:-2]]
+        self.assertEqual([row[0] for row in body[-2:]], ["(이름 없음) bear", "개발자 여우"])
+        self.assertIn("오류: 폴더가 없습니다", lines[-4])
+        self.assertIn("쉬는 중", lines[-3])
+
+    def test_list_shows_labels(self):
+        lines = self.run_ok("list")
+        self.assertEqual([split_cells(line)[0] for line in lines[1:4]], [PENGUIN_A_LABEL, PENGUIN_B_LABEL, BEAR_LABEL])
+
+
+class TimelineProblemIsolationTest(TimelineCliTestCase):
+    def test_cycle_problem_stays_in_its_row(self):
+        (self.fixture.penguin_b / "cycles" / "coupon" / "activity.log").mkdir()
+        for command in (("ps", "-a"), ("history",)):
+            with self.subTest(command=command):
+                completed = self.run_cli(*command)
+                self.assert_succeeded(completed)
+                error_lines = [line for line in completed.stdout.splitlines() if "오류: 읽을 수 없습니다" in line]
+                self.assertEqual(len(error_lines), 1)
+                self.assertIn("coupon", error_lines[0])
+                self.assertIn("done-a", completed.stdout)
+        show = self.run_cli("show", PENGUIN_B_LABEL, "coupon")
+        self.assert_succeeded(show)
+        self.assertIn("오류: 읽을 수 없습니다", show.stdout)
+
+    def test_removed_harness_does_not_block_others(self):
+        shutil.rmtree(self.fixture.penguin_a)
+        for command in (("ps", "-a"), ("history",), ("list",)):
+            with self.subTest(command=command):
+                completed = self.run_cli(*command)
+                self.assert_succeeded(completed)
+                self.assertIn("오류: 폴더가 없습니다", completed.stdout)
+                self.assertIn("bear", completed.stdout)
+        history = self.run_ok("history")
+        self.assertEqual(history[1], "오류: 폴더가 없습니다")
+
+
+class ModuleRunTest(support.MonitorTestCase):
+    def test_runs_as_python_module(self):
+        completed = subprocess.run(
+            [sys.executable, "-m", "developer_harness_monitor", "--config-dir", str(self.config_dir), "list"],
+            env=self.environment,
+            cwd=support.REPOSITORY_ROOT,
+            capture_output=True,
+            text=True,
+            timeout=support.CLI_TIMEOUT_SECONDS,
+        )
+        self.assert_succeeded(completed)
+        self.assertIn("developer-harness-monitor add", completed.stdout)

@@ -26,9 +26,9 @@ from pathlib import Path
 from typing import Callable, Dict, List, Optional, Tuple, Type
 from urllib.parse import parse_qs, urlsplit
 
-from harness_monitor import config, snapshot
+from developer_harness_monitor import config, snapshot
 
-APP_NAME = "harness-monitor"
+APP_NAME = "developer-harness-monitor"
 HOST = "127.0.0.1"
 EXECUTABLE_PATH = Path(__file__).resolve().parent.parent / APP_NAME
 
@@ -56,7 +56,7 @@ STATE_UNRESPONSIVE = "unresponsive"
 Service = namedtuple("Service", ["command", "label", "info_file", "log_file", "port_key"])
 Service.__doc__ = """HTTP 서버로 도는 서비스 하나.
 
-- `command`: `harness-monitor <command> run|start|stop|status`의 명령 이름
+- `command`: `developer-harness-monitor <command> run|start|stop|status`의 명령 이름
 - `label`: 출력과 로그에 쓰는 이름
 - `info_file`, `log_file`: 설정 폴더 안의 정보 파일과 로그 파일 이름
 - `port_key`: config.json에서 이 서비스의 포트를 담은 키
@@ -151,12 +151,12 @@ def find_option_value(args: List[str], option: str) -> Optional[str]:
 
 
 def is_monitor_service_command(service: Service, args: List[str], config_dir) -> bool:
-    """프로세스 인자 목록이 이 설정 폴더의 `harness-monitor <service.command> run`이면 True.
+    """프로세스 인자 목록이 이 설정 폴더의 `developer-harness-monitor <service.command> run`이면 True.
 
     `--config-dir`가 없으면(환경 변수로 설정 폴더를 정하고 직접 띄운 경우) 설정 폴더는 비교하지 않는다.
     """
     is_monitor_program = any(Path(arg).name == APP_NAME for arg in args) or contains_sequence(
-        args, ["-m", "harness_monitor"]
+        args, ["-m", "developer_harness_monitor"]
     )
     if not is_monitor_program or not contains_sequence(args, [service.command, "run"]):
         return False
@@ -200,7 +200,7 @@ def inspect_service(service: Service, config_dir) -> ServiceState:
 
 # ---------- 로그 ----------
 
-LOGGER = logging.getLogger("harness_monitor.service")
+LOGGER = logging.getLogger("developer_harness_monitor.service")
 LOGGER.setLevel(logging.INFO)
 LOGGER.propagate = False
 
@@ -496,7 +496,7 @@ def start_service(service: Service, config_dir: Path, port: Optional[int]) -> in
     if state.kind == STATE_UNRESPONSIVE:
         print(
             f"{label}(pid {state.pid}){subject_particle(label)} 떠 있지만 응답하지 않습니다. "
-            f"먼저 harness-monitor {service.command} stop을 실행합니다.",
+            f"먼저 developer-harness-monitor {service.command} stop을 실행합니다.",
             file=sys.stderr,
         )
         return 1
@@ -508,7 +508,12 @@ def start_service(service: Service, config_dir: Path, port: Optional[int]) -> in
         command += ["--port", str(port)]
     with open(config.service_log_path(config_dir, service.log_file), "a", encoding="utf-8") as log_file:
         process = subprocess.Popen(
-            command, start_new_session=True, stdin=subprocess.DEVNULL, stdout=log_file, stderr=subprocess.STDOUT
+            command,
+            cwd=config_dir,
+            start_new_session=True,
+            stdin=subprocess.DEVNULL,
+            stdout=log_file,
+            stderr=subprocess.STDOUT,
         )
     info = wait_for_started_service(service, process, config_dir)
     if info is not None:
@@ -544,7 +549,7 @@ def print_service_status(service: Service, config_dir: Path) -> int:
     """실행 중이면 0, 아니면 3."""
     state = inspect_service(service, config_dir)
     if state.kind == STATE_UNRESPONSIVE:
-        print(f"응답하지 않음: pid {state.pid}. harness-monitor {service.command} stop으로 끝냅니다.")
+        print(f"응답하지 않음: pid {state.pid}. developer-harness-monitor {service.command} stop으로 끝냅니다.")
         return 3
     if state.kind != STATE_RUNNING:
         print("실행 중이 아님")

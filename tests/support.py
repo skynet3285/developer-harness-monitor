@@ -18,10 +18,10 @@ import urllib.request
 from pathlib import Path
 from typing import Dict, List, Optional, Tuple
 
-from harness_monitor.service import is_process_alive
+from developer_harness_monitor.service import is_process_alive
 
 REPOSITORY_ROOT = Path(__file__).resolve().parent.parent
-EXECUTABLE = REPOSITORY_ROOT / "harness-monitor"
+EXECUTABLE = REPOSITORY_ROOT / "developer-harness-monitor"
 
 CLI_TIMEOUT_SECONDS = 20
 HTTP_TIMEOUT_SECONDS = 5
@@ -162,6 +162,110 @@ def make_cycle(
     return folder
 
 
+# 하네스 `cycle`의 `started_at()`과 같은 입력과 기대값. 기대값이 None이면 `cycle`은 record.md 수정 시각을 쓴다.
+# (시작일 옵션, 이력 줄의 시각들, 기대 시작 시각)
+STARTED_AT_CASES = [
+    ("2026-12-03", ["12-03 01:42"], datetime.datetime(2026, 12, 3, 1, 42)),
+    ("2026-12-31", ["12-31 23:50", "01-01 00:10"], datetime.datetime(2026, 12, 31, 23, 50)),
+    ("2026-12-03", [], None),
+    ("", ["12-03 01:42"], None),
+    ("abcd-12-03", ["12-03 01:42"], None),
+    ("2026-02-30", ["02-30 01:42"], None),
+    ("2026-12-03", ["13-40 01:42"], None),
+]
+
+
+def format_history_time(moment: datetime.datetime) -> str:
+    """하네스 `cycle`이 이력에 쓰는 시각 "MM-DD HH:MM"."""
+    return moment.strftime("%m-%d %H:%M")
+
+
+def make_timed_cycle(
+    harness,
+    cycle_name: str,
+    started_at: datetime.datetime,
+    state: str = "작성 중",
+    ended_at: Optional[datetime.datetime] = None,
+    **cycle_options,
+) -> Path:
+    """시작 시각이 `started_at`인 사이클. "시작일" 옵션과 이력 첫 줄이 그 시각이다.
+
+    `ended_at`이 있으면 이력 마지막 줄을 그 시각으로 쓴다. 이력의 시각에는 연도가 없다.
+    """
+    options = {**DEFAULT_OPTIONS, "시작일": started_at.strftime("%Y-%m-%d")}
+    history = [(format_history_time(started_at), "-", "-", "시작", "사람", "./cycle start")]
+    if ended_at is not None:
+        history.append((format_history_time(ended_at), "-", "-", "중지" if state == "중지" else "완료", "사람", "끝"))
+    return make_cycle(
+        harness, cycle_name, position={**cycle_options.pop("position", {}), "상태": state}, options=options,
+        history=history, **cycle_options,
+    )
+
+
+class TimelineFixture:
+    """하네스 기준 보기 테스트용 하네스 세 개.
+
+    - `penguin_a`, `penguin_b`: 이름이 같은 `펭귄`(폴더 이름 `penguin-a`, `penguin-b`). 둘 다 이름이 `coupon`인
+      진행 중 사이클이 있다.
+    - `bear`: 이름이 `곰`.
+    - 사이클마다 시작 시각이 다르고, 진행 중, 완료, 중지가 있다. `penguin_a`에는 해를 넘긴 이력(`new-year`)과
+      이력 시각이 없어 record.md 수정 시각을 쓰는 사이클(`no-history`)이 있다.
+    """
+
+    NOW = datetime.datetime(2026, 12, 3, 18, 0, 0)
+    NO_HISTORY_MODIFIED_AT = datetime.datetime(2026, 11, 20, 8, 0, 0)
+
+    def __init__(self, root):
+        self.root = Path(root)
+        self.penguin_a = make_harness(self.root, name="펭귄", folder_name="penguin-a")
+        self.penguin_b = make_harness(self.root, name="펭귄", folder_name="penguin-b")
+        self.bear = make_harness(self.root, name="곰", folder_name="bear")
+        self.fill_penguin_a()
+        self.fill_penguin_b()
+        self.fill_bear()
+
+    @property
+    def paths(self) -> List[str]:
+        return [str(self.penguin_a), str(self.penguin_b), str(self.bear)]
+
+    def fill_penguin_a(self) -> None:
+        make_timed_cycle(
+            self.penguin_a, "coupon", datetime.datetime(2026, 12, 3, 15, 40), requirement="쿠폰 정액 할인을 만든다.",
+            activity=[activity_entry(self.NOW - datetime.timedelta(minutes=1), "tool", tool="Read", target="brief.md")],
+        )
+        make_timed_cycle(
+            self.penguin_a, "done-a", datetime.datetime(2026, 12, 2, 9, 10), "완료", datetime.datetime(2026, 12, 2, 11, 2),
+            position={"피드백": "개발자 1, 사람 0"}, requirement="완료한 일",
+        )
+        make_timed_cycle(
+            self.penguin_a, "stopped-a", datetime.datetime(2026, 12, 1, 10, 0), "중지", datetime.datetime(2026, 12, 1, 10, 45),
+        )
+        make_timed_cycle(
+            self.penguin_a, "new-year", datetime.datetime(2025, 12, 31, 23, 50), "완료", datetime.datetime(2026, 1, 1, 0, 20),
+        )
+        make_cycle(
+            self.penguin_a, "no-history", position={"상태": "완료"}, history=[],
+            record_modified_at=self.NO_HISTORY_MODIFIED_AT,
+        )
+
+    def fill_penguin_b(self) -> None:
+        make_timed_cycle(self.penguin_b, "coupon", datetime.datetime(2026, 12, 3, 9, 0), requirement="다른 하네스의 쿠폰")
+        make_timed_cycle(
+            self.penguin_b, "done-b", datetime.datetime(2026, 12, 2, 14, 0), "완료", datetime.datetime(2026, 12, 2, 15, 30),
+        )
+
+    def fill_bear(self) -> None:
+        make_timed_cycle(self.bear, "bear-work", datetime.datetime(2026, 12, 3, 12, 0))
+        make_timed_cycle(
+            self.bear, "bear-stop", datetime.datetime(2026, 12, 1, 18, 0), "중지", datetime.datetime(2026, 12, 1, 18, 20),
+        )
+
+
+def make_timeline_fixture(root) -> TimelineFixture:
+    """`TimelineFixture`를 `root` 아래에 만든다."""
+    return TimelineFixture(root)
+
+
 def set_modified_at(path, moment: datetime.datetime) -> None:
     timestamp = moment.timestamp()
     os.utime(path, (timestamp, timestamp))
@@ -179,8 +283,8 @@ def collect_file_states(root) -> Dict[str, Tuple[bytes, int]]:
 class MonitorTestCase(unittest.TestCase):
     """임시 폴더 안에서 CLI와 데몬을 돌리는 테스트.
 
-    자식 프로세스의 `HOME`과 `HARNESS_MONITOR_HOME`을 임시 폴더로 두고 `--config-dir`도 넘겨,
-    코드에 실수가 있어도 사용자 홈의 `~/.harness-monitor`에 닿지 않게 한다.
+    자식 프로세스의 `HOME`과 `DEVELOPER_HARNESS_MONITOR_HOME`을 임시 폴더로 두고 `--config-dir`도 넘겨,
+    코드에 실수가 있어도 사용자 홈의 `~/.developer-harness-monitor`에 닿지 않게 한다.
     """
 
     def setUp(self):
@@ -194,7 +298,7 @@ class MonitorTestCase(unittest.TestCase):
         self.harnesses_root.mkdir()
         self.environment = dict(os.environ)
         self.environment["HOME"] = str(self.home)
-        self.environment["HARNESS_MONITOR_HOME"] = str(self.config_dir)
+        self.environment["DEVELOPER_HARNESS_MONITOR_HOME"] = str(self.config_dir)
         self.daemon_pids: List[int] = []
         self.web_pids: List[int] = []
         self.spawned_processes: List[subprocess.Popen] = []

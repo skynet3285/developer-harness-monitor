@@ -74,7 +74,7 @@ HISTORY_FIELDS = ("time", "task", "version", "action", "actor", "content")
 # "- 이름: 펭귄"
 NAME_LINE = re.compile(r"^- 이름: (.+)$", re.M)
 OPTIONS_SECTION = re.compile(r"^## 옵션\n(.*?)(?=^## |\Z)", re.M | re.S)
-# "- 대상 저장소: workspace/harness-monitor"
+# "- 대상 저장소: workspace/developer-harness-monitor"
 OPTION_LINE = re.compile(r"- ([^:]+):\s*(.*)")
 # "- 작업: 설계 / 단계: - / 회차: 1 / 버전: v1 / 피드백: 개발자 0, 사람 0 / 상태: 작성 중"
 POSITION_LINE = re.compile(r"^## 현재 위치\n- (.+)", re.M)
@@ -82,6 +82,10 @@ HISTORY_SECTION = re.compile(r"^## 이력\n(.*?)(?=^## |\Z)", re.M | re.S)
 # "개발자 2, 사람 1"
 FEEDBACK_COUNTS = re.compile(r"개발자 (\d+), 사람 (\d+)")
 REQUIREMENT_LINE = re.compile(r"## 요구사항\n+(.+)")
+# "| 12-03 01:42 | - | - | 시작 | 사람 | ./cycle start |"의 앞부분. 하네스 `cycle`의 HISTORY_TIME_PATTERN과 같다.
+HISTORY_TIME_PATTERN = re.compile(r"^\| (\d{2})-(\d{2}) (\d{2}):(\d{2}) \|", re.M)
+# 이력 줄의 "시각" 칸: "12-03 01:42"
+HISTORY_TIME_CELL = re.compile(r"(\d{2})-(\d{2}) (\d{2}):(\d{2})")
 
 
 def read_text(path: Path) -> str:
@@ -152,13 +156,20 @@ def read_history(record_text: str) -> List[Dict[str, str]]:
 
 
 def read_record(cycle_path) -> dict:
-    """record.md의 옵션, 현재 위치, 이력.
+    """record.md의 옵션, 현재 위치, 이력, 시작 시각.
 
     반환값: `{"options": {키: 값}, "position": {키: 값}, "history": [{"time", "task", "version", "action",
-    "actor", "content"}, ...]}`. 키는 record.md에 적힌 한국어 그대로다. 절이 없으면 빈 dict, 빈 목록이다.
+    "actor", "content"}, ...], "started_at": datetime 또는 None}`. 키는 record.md에 적힌 한국어 그대로다.
+    절이 없으면 빈 dict, 빈 목록이다. `started_at`은 `read_started_at`의 값이다.
     """
     text = read_text(Path(cycle_path) / RECORD_FILE)
-    return {"options": read_options(text), "position": read_position(text), "history": read_history(text)}
+    options = read_options(text)
+    return {
+        "options": options,
+        "position": read_position(text),
+        "history": read_history(text),
+        "started_at": read_started_at(text, options),
+    }
 
 
 def read_record_modified_at(cycle_path) -> Optional[datetime.datetime]:
@@ -168,6 +179,47 @@ def read_record_modified_at(cycle_path) -> Optional[datetime.datetime]:
     except FileNotFoundError:
         return None
     return datetime.datetime.fromtimestamp(modified_timestamp)
+
+
+def read_started_at(record_text: str, options: Dict[str, str]) -> Optional[datetime.datetime]:
+    """사이클을 시작한 시각. "시작일"의 앞 4자리 연도와 이력에서 처음 맞는 `| MM-DD HH:MM |` 줄을 합친다.
+
+    하네스 `cycle`의 `started_at()`과 같은 기준이다. 읽지 못하면(줄이 없음, 연도가 숫자가 아님, 없는 날짜) None.
+    """
+    match = HISTORY_TIME_PATTERN.search(record_text)
+    year = options.get("시작일", "")[:4]
+    if not match or not year.isdigit():
+        return None
+    month, day, hour, minute = map(int, match.groups())
+    try:
+        return datetime.datetime(int(year), month, day, hour, minute)
+    except ValueError:
+        return None
+
+
+def read_ended_at(history: List[Dict[str, str]], started_at: datetime.datetime) -> Optional[datetime.datetime]:
+    """끝난 사이클의 끝 시각. 이력 마지막 줄의 시각이다. 읽지 못하면 None.
+
+    이력 시각에는 연도가 없다. 연도는 `started_at`의 연도에서 출발해, 이력을 따라가며 (월, 일)이 앞 줄보다
+    작아지면 1 늘린다. 시각을 읽지 못하는 줄은 연도 계산에서 건너뛴다.
+    """
+    year = started_at.year
+    previous_month_day = (started_at.month, started_at.day)
+    last_time = None
+    for row in history:
+        match = HISTORY_TIME_CELL.fullmatch(row.get("time", ""))
+        if not match:
+            last_time = None
+            continue
+        month, day, hour, minute = map(int, match.groups())
+        if (month, day) < previous_month_day:
+            year += 1
+        previous_month_day = (month, day)
+        try:
+            last_time = datetime.datetime(year, month, day, hour, minute)
+        except ValueError:
+            last_time = None
+    return last_time
 
 
 def parse_feedback_counts(value: Optional[str]) -> Optional[Dict[str, int]]:
@@ -192,21 +244,38 @@ def parse_activity_line(line: str) -> Optional[dict]:
     return entry
 
 
-def read_activity(cycle_path) -> List[dict]:
-    """activity.log의 항목을 순서대로 돌려준다. 파일이 없으면 빈 목록.
+def decode_activity_lines(raw: bytes) -> List[dict]:
+    """activity.log의 바이트에서 읽히는 항목을 순서대로 돌려준다.
 
-    훅이 쓰는 중인 마지막 줄은 잘려 있을 수 있다. JSON으로 읽히지 않는 줄, `time`이나 `event`가 없는 줄은
-    건너뛴다.
+    `\n` 바이트로 나눈 줄마다 UTF-8로 엄격하게 디코딩한다. UTF-8에서 `\n` 바이트는 여러 바이트로 된 글자 안에
+    나오지 않으므로, 깨진 바이트는 그 줄 안에만 머문다. 디코딩되지 않는 줄과 JSON으로 읽히지 않는 줄은 건너뛴다.
     """
-    activity_file = Path(cycle_path) / ACTIVITY_FILE
-    if not activity_file.is_file():
-        return []
     entries = []
-    for line in read_text(activity_file).splitlines():
+    for raw_line in raw.split(b"\n"):
+        try:
+            line = raw_line.decode("utf-8")
+        except UnicodeDecodeError:
+            continue
         entry = parse_activity_line(line)
         if entry is not None:
             entries.append(entry)
     return entries
+
+
+def read_activity(cycle_path) -> List[dict]:
+    """activity.log의 항목을 순서대로 돌려준다. 파일이 없으면 빈 목록.
+
+    훅이 쓰는 중인 마지막 줄은 잘려 있을 수 있다. 디코딩되지 않는 줄, JSON으로 읽히지 않는 줄, `time`이나
+    `event`가 없는 줄도 건너뛴다. 잠금은 잡지 않으므로 훅이 파일을 돌리는 순간에 읽으면 빈 목록일 수 있다.
+
+    예외: 파일을 읽지 못하면(폴더임, 권한 없음 등) `OSError`. 파일 내용 때문에 예외가 나지는 않는다.
+    """
+    try:
+        with open(Path(cycle_path) / ACTIVITY_FILE, "rb") as file:
+            raw = file.read()
+    except FileNotFoundError:
+        return []
+    return decode_activity_lines(raw)
 
 
 def find_running_agents(entries: List[dict]) -> List[dict]:
@@ -294,16 +363,17 @@ def find_session_state(
 
 def read_session_id(cycle_path) -> Optional[str]:
     """`--here`로 연결된 세션 ID. 파일이 없으면 None."""
-    session_file = Path(cycle_path) / SESSION_FILE
-    if not session_file.is_file():
+    try:
+        return read_text(Path(cycle_path) / SESSION_FILE).strip() or None
+    except FileNotFoundError:
         return None
-    return read_text(session_file).strip() or None
 
 
 def read_requirement_line(cycle_path) -> Optional[str]:
     """brief.md의 `## 요구사항` 다음 첫 글 줄. 없으면 None."""
-    brief_file = Path(cycle_path) / BRIEF_FILE
-    if not brief_file.is_file():
+    try:
+        brief_text = read_text(Path(cycle_path) / BRIEF_FILE)
+    except FileNotFoundError:
         return None
-    match = REQUIREMENT_LINE.search(read_text(brief_file))
+    match = REQUIREMENT_LINE.search(brief_text)
     return match.group(1).strip() if match else None

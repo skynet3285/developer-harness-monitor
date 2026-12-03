@@ -1,6 +1,6 @@
 """설정 폴더: 위치 정하기, config.json과 서비스(데몬, 웹) 정보 파일 읽기와 쓰기.
 
-설정 폴더 위치는 `--config-dir` 옵션 > 환경 변수 `HARNESS_MONITOR_HOME` > `~/.harness-monitor` 순서로 정한다.
+설정 폴더 위치는 `--config-dir` 옵션 > 환경 변수 `DEVELOPER_HARNESS_MONITOR_HOME` > `~/.developer-harness-monitor` 순서로 정한다.
 읽기만 하는 명령은 폴더를 만들지 않는다. 폴더가 없으면 빈 설정으로 본다.
 """
 
@@ -14,8 +14,8 @@ DEFAULT_PORT = 8765
 DEFAULT_WEB_PORT = 8766
 DEFAULT_LOG_MAX_BYTES = 1024 * 1024
 DEFAULT_LOG_BACKUP_COUNT = 3
-CONFIG_DIR_ENVIRONMENT_VARIABLE = "HARNESS_MONITOR_HOME"
-DEFAULT_CONFIG_FOLDER_NAME = ".harness-monitor"
+CONFIG_DIR_ENVIRONMENT_VARIABLE = "DEVELOPER_HARNESS_MONITOR_HOME"
+DEFAULT_CONFIG_FOLDER_NAME = ".developer-harness-monitor"
 CONFIG_FILE = "config.json"
 
 
@@ -34,7 +34,7 @@ def default_config() -> dict:
 
 
 def resolve_config_dir(option_value: Optional[str], environ: Mapping[str, str], home) -> Path:
-    """설정 폴더의 절대 경로. 우선순위: `option_value` > `environ["HARNESS_MONITOR_HOME"]` > `<home>/.harness-monitor`."""
+    """설정 폴더의 절대 경로. 우선순위: `option_value` > `environ["DEVELOPER_HARNESS_MONITOR_HOME"]` > `<home>/.developer-harness-monitor`."""
     if option_value:
         chosen = Path(option_value)
     elif environ.get(CONFIG_DIR_ENVIRONMENT_VARIABLE):

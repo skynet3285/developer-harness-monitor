@@ -8,8 +8,8 @@ import datetime
 from pathlib import Path
 from typing import Callable, Dict, Optional
 
-from harness_monitor import config, service, snapshot
-from harness_monitor.service import Response
+from developer_harness_monitor import config, service, snapshot
+from developer_harness_monitor.service import Response
 
 
 class DaemonRequestHandler(service.MonitorRequestHandler):
@@ -34,7 +34,7 @@ class DaemonRequestHandler(service.MonitorRequestHandler):
         spec = service.require_query_value(query, "harness")
         settings = config.load_config(self.server.config_dir)
         harness_path = snapshot.select_harness_path(settings["harnesses"], spec)
-        harness = snapshot.build_harness(harness_path, datetime.datetime.now(), include_finished=True)
+        harness = snapshot.build_registered_harness(settings["harnesses"], harness_path, datetime.datetime.now())
         return service.render_json(harness)
 
     def render_cycle(self, query: dict) -> Response:
@@ -42,7 +42,8 @@ class DaemonRequestHandler(service.MonitorRequestHandler):
         cycle_name = service.require_query_value(query, "cycle")
         settings = config.load_config(self.server.config_dir)
         harness_path = snapshot.select_harness_path(settings["harnesses"], spec)
-        detail = snapshot.build_cycle_detail(harness_path, cycle_name, datetime.datetime.now())
+        label = snapshot.find_label(settings["harnesses"], harness_path)
+        detail = snapshot.build_cycle_detail(harness_path, cycle_name, datetime.datetime.now(), label=label)
         return service.render_json(detail)
 
 

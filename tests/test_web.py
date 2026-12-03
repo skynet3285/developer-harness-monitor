@@ -5,11 +5,11 @@ from datetime import timedelta
 from urllib.parse import quote
 
 import support
-from harness_monitor.service import is_process_alive
+from developer_harness_monitor.service import is_process_alive
 
-DASHBOARD_PATH = support.REPOSITORY_ROOT / "harness_monitor" / "dashboard.html"
+DASHBOARD_PATH = support.REPOSITORY_ROOT / "developer_harness_monitor" / "dashboard.html"
 LOCAL_SOURCE_LINE = "데몬이 꺼져 있어 하네스 파일을 직접 읽음"
-TIME_DEPENDENT_CYCLE_KEYS = ("idle_seconds",)
+TIME_DEPENDENT_CYCLE_KEYS = ("idle_seconds", "duration_seconds")
 
 
 def find_unused_port() -> int:
@@ -63,7 +63,7 @@ class WebLifecycleTest(WebTestCase):
         self.assertEqual(status.stdout.splitlines()[-1], LOCAL_SOURCE_LINE)
 
         _, health = self.http_get_json(port, "/api/health")
-        self.assertEqual((health["app"], health["pid"]), ("harness-monitor", pid))
+        self.assertEqual((health["app"], health["pid"]), ("developer-harness-monitor", pid))
 
         again = self.run_cli("web", "start")
         self.assert_succeeded(again)
@@ -173,9 +173,10 @@ class WebRoutesTest(WebTestCase):
         self.assertEqual(status, 200)
         self.assertTrue(content_type.startswith("text/html"))
         self.assertIn(b"<table", body)
+        self.assertIn(b"<title>developer-harness-monitor</title>", body)
 
     def test_unknown_paths_are_not_found(self):
-        for path in ("/api/nope", "/api/harness?harness=" + quote("펭귄"), "/api/cycle"):
+        for path in ("/api/nope", "/api/cycles", "/api/status/x"):
             with self.subTest(path=path):
                 status, value = self.http_get_json(self.port, path)
                 self.assertEqual(status, 404)
@@ -225,6 +226,87 @@ class WebRoutesTest(WebTestCase):
         self.assertEqual(support.collect_file_states(self.harnesses_root), before)
 
 
+class WebDetailApiTest(WebTestCase):
+    def setUp(self):
+        super().setUp()
+        self.port = self.start_web()
+        self.harness_query = "/api/harness?harness=" + quote("펭귄")
+
+    def cycle_path(self, harness_spec: str, cycle_name: str) -> str:
+        return f"/api/cycle?harness={quote(harness_spec, safe='')}&cycle={quote(cycle_name, safe='')}"
+
+    def test_harness_value_has_label_and_all_cycles(self):
+        status, value = self.http_get_json(self.port, self.harness_query)
+        self.assertEqual(status, 200)
+        self.assertEqual((value["path"], value["label"]), (str(self.harness), "개발자 펭귄"))
+        self.assertEqual([cycle["name"] for cycle in value["cycles"]], ["coupon", "done"])
+
+    def test_cycle_value(self):
+        status, value = self.http_get_json(self.port, self.cycle_path("개발자 펭귄", "coupon"))
+        self.assertEqual(status, 200)
+        self.assertEqual(value["name"], "coupon")
+        self.assertEqual(value["harness"], {"path": str(self.harness), "title": "개발자 펭귄", "label": "개발자 펭귄"})
+        self.assertEqual(value["last_report"]["report"], "설계를 끝냈다.")
+        self.assertIn("history", value)
+
+    def test_error_statuses(self):
+        cases = [
+            ("/api/harness", 400),
+            ("/api/harness?harness=" + quote("여우"), 404),
+            ("/api/cycle?harness=" + quote("펭귄"), 400),
+            ("/api/cycle?cycle=coupon", 400),
+            (self.cycle_path("펭귄", "nope"), 404),
+            (self.cycle_path("여우", "coupon"), 404),
+        ]
+        for path, expected_status in cases:
+            with self.subTest(path=path):
+                status, value = self.http_get_json(self.port, path)
+                self.assertEqual(status, expected_status)
+                self.assertTrue(value["error"])
+
+    def test_same_name_harnesses_are_ambiguous_and_label_selects_one(self):
+        twin = support.make_harness(self.harnesses_root, name="펭귄", folder_name="twin")
+        support.make_cycle(twin, "coupon", requirement="쌍둥이의 쿠폰")
+        self.assert_succeeded(self.run_cli("add", str(twin)))
+        status, _ = self.http_get_json(self.port, self.harness_query)
+        self.assertEqual(status, 409)
+        status, value = self.http_get_json(self.port, self.cycle_path("개발자 펭귄 (twin)", "coupon"))
+        self.assertEqual(status, 200)
+        self.assertEqual(value["requirement"], "쌍둥이의 쿠폰")
+        self.assertEqual(value["harness"]["label"], "개발자 펭귄 (twin)")
+        _, other = self.http_get_json(self.port, self.cycle_path(str(self.harness), "coupon"))
+        self.assertEqual(other["harness"]["label"], "개발자 펭귄 (harness)")
+        self.assertIsNone(other["requirement"])
+
+    def test_values_follow_daemon_and_match_files(self):
+        _, harness_from_files = self.http_get_json(self.port, self.harness_query)
+        _, cycle_from_files = self.http_get_json(self.port, self.cycle_path("펭귄", "coupon"))
+        self.start_daemon()
+        self.assertEqual(self.http_get_json(self.port, "/api/status")[1]["source"], "daemon")
+        _, harness_from_daemon = self.http_get_json(self.port, self.harness_query)
+        _, cycle_from_daemon = self.http_get_json(self.port, self.cycle_path("펭귄", "coupon"))
+        for value in (harness_from_files, harness_from_daemon):
+            for cycle in value["cycles"]:
+                for key in TIME_DEPENDENT_CYCLE_KEYS:
+                    cycle.pop(key)
+        for value in (cycle_from_files, cycle_from_daemon):
+            for key in TIME_DEPENDENT_CYCLE_KEYS:
+                value.pop(key)
+        self.assertEqual(harness_from_daemon, harness_from_files)
+        self.assertEqual(cycle_from_daemon, cycle_from_files)
+
+    def test_daemon_errors_pass_through_with_same_status(self):
+        self.start_daemon()
+        self.assertEqual(self.http_get(self.port, "/api/harness?harness=" + quote("여우"))[0], 404)
+        self.assertEqual(self.http_get(self.port, self.cycle_path("펭귄", "nope"))[0], 404)
+
+    def test_requests_do_not_change_harness_files(self):
+        before = support.collect_file_states(self.harnesses_root)
+        for path in (self.harness_query, self.cycle_path("펭귄", "coupon")):
+            self.assertEqual(self.http_get(self.port, path)[0], 200)
+        self.assertEqual(support.collect_file_states(self.harnesses_root), before)
+
+
 class DashboardFileTest(unittest.TestCase):
     def setUp(self):
         self.dashboard = DASHBOARD_PATH.read_text(encoding="utf-8")
@@ -247,6 +329,29 @@ class DashboardFileTest(unittest.TestCase):
         self.assertIn("last_report", self.dashboard)
         self.assertIn("마지막 보고 (", self.dashboard)
         self.assertIn('report: "보고"', self.dashboard)
+
+    def test_three_views_and_links(self):
+        for view in ('id="view-harnesses"', 'id="view-cycles"', 'id="view-cycle"'):
+            self.assertIn(view, self.dashboard)
+        for route in ('"/cycles"', '"/cycle"', 'href="#/"', 'href="#/cycles"', "#/cycle?harness="):
+            self.assertIn(route, self.dashboard)
+        self.assertIn("/api/status?all=1", self.dashboard)
+        self.assertIn("/api/cycle?harness=", self.dashboard)
+
+    def test_link_arguments_are_encoded(self):
+        self.assertIn("encodeURIComponent(harness.path)", self.dashboard)
+        self.assertIn("encodeURIComponent(cycle.name)", self.dashboard)
+        self.assertIn("encodeURIComponent(route.harness)", self.dashboard)
+        self.assertIn("encodeURIComponent(route.cycle)", self.dashboard)
+
+    def test_harness_cards_and_cycle_table_fields(self):
+        for text in ("진행 중", "끝난 사이클", "date-row", "<th>시작</th>", "harness.label", "cycle.started_at", "cycle.ended_at",
+                     "cycle.duration_seconds", "cycle.requirement", "cycle.error", "끝난 사이클 포함"):
+            self.assertIn(text, self.dashboard)
+
+    def test_cycle_view_shows_detail_sections(self):
+        for text in ("실행 중인 에이전트", "최근 행동", "마지막 보고", "이력", "검사 명령", "하네스 보기로 돌아가기", "recent_actions"):
+            self.assertIn(text, self.dashboard)
 
     def test_data_source_and_failure_texts(self):
         self.assertIn("status.source", self.dashboard)

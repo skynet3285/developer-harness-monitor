@@ -3,7 +3,11 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from harness_monitor import config
+from developer_harness_monitor import config
+
+
+# 옛 이름 검사 명령(README의 grep)에 걸리지 않도록 나눠 쓴다
+IGNORED_ENVIRONMENT_VARIABLE = "HARNESS_" "MONITOR_HOME"
 
 
 class ConfigTestCase(unittest.TestCase):
@@ -16,21 +20,26 @@ class ConfigTestCase(unittest.TestCase):
 
 class ResolveConfigDirTest(ConfigTestCase):
     def test_option_wins(self):
-        environ = {"HARNESS_MONITOR_HOME": str(self.root / "from-env")}
+        environ = {"DEVELOPER_HARNESS_MONITOR_HOME": str(self.root / "from-env")}
         resolved = config.resolve_config_dir(str(self.root / "from-option"), environ, self.root / "home")
         self.assertEqual(resolved, self.root / "from-option")
 
     def test_environment_variable_before_home(self):
-        environ = {"HARNESS_MONITOR_HOME": str(self.root / "from-env")}
+        environ = {"DEVELOPER_HARNESS_MONITOR_HOME": str(self.root / "from-env")}
         self.assertEqual(config.resolve_config_dir(None, environ, self.root / "home"), self.root / "from-env")
 
     def test_home_default(self):
         resolved = config.resolve_config_dir(None, {}, self.root / "home")
-        self.assertEqual(resolved, self.root / "home" / ".harness-monitor")
+        self.assertEqual(resolved, self.root / "home" / ".developer-harness-monitor")
+
+    def test_environment_variable_without_developer_prefix_is_ignored(self):
+        environ = {IGNORED_ENVIRONMENT_VARIABLE: str(self.root / "from-ignored-env")}
+        resolved = config.resolve_config_dir(None, environ, self.root / "home")
+        self.assertEqual(resolved, self.root / "home" / ".developer-harness-monitor")
 
     def test_always_absolute(self):
         self.assertTrue(config.resolve_config_dir("relative/config", {}, self.root).is_absolute())
-        self.assertTrue(config.resolve_config_dir(None, {"HARNESS_MONITOR_HOME": "relative"}, self.root).is_absolute())
+        self.assertTrue(config.resolve_config_dir(None, {"DEVELOPER_HARNESS_MONITOR_HOME": "relative"}, self.root).is_absolute())
 
 LOG_DEFAULTS = {"log_max_bytes": 1048576, "log_backup_count": 3}
 

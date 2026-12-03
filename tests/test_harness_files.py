@@ -1,11 +1,12 @@
 import datetime
 import functools
+import json
 import tempfile
 import unittest
 from pathlib import Path
 
 import support
-from harness_monitor import harness_files, processes
+from developer_harness_monitor import harness_files, processes
 
 NOW = datetime.datetime(2026, 12, 3, 2, 0, 0)
 
@@ -120,7 +121,7 @@ class ReadRecordTest(HarnessFilesTestCase):
         cycle.mkdir()
         (cycle / "record.md").write_text("# bare\n\n아직 아무것도 없다.\n", encoding="utf-8")
         record = harness_files.read_record(cycle)
-        self.assertEqual(record, {"options": {}, "position": {}, "history": []})
+        self.assertEqual(record, {"options": {}, "position": {}, "history": [], "started_at": None})
 
     def test_options_as_last_section(self):
         harness = support.make_harness(self.root, name="펭귄")
@@ -164,6 +165,112 @@ class ReadActivityTest(HarnessFilesTestCase):
         harness = support.make_harness(self.root, name="펭귄")
         cycle = support.make_cycle(harness, "coupon")
         self.assertEqual(harness_files.read_activity(cycle), [])
+
+
+class ReadActivityBrokenBytesTest(HarnessFilesTestCase):
+    def make_activity_file(self, raw: bytes) -> Path:
+        harness = support.make_harness(self.root, name="펭귄")
+        cycle = support.make_cycle(harness, "coupon")
+        (cycle / "activity.log").write_bytes(raw)
+        return cycle
+
+    def test_skips_line_with_invalid_utf8_and_cut_last_line(self):
+        first = json.dumps(support.activity_entry(NOW, "tool", tool="Bash", description="목록 보기"), ensure_ascii=False)
+        third = json.dumps(support.activity_entry(NOW, "turn_end", report="끝"), ensure_ascii=False)
+        broken_middle = b'{"time": "2026-12-03T02:00:01", "event": "tool", "description": "\xff\xfe"}'
+        last = json.dumps(support.activity_entry(NOW, "tool", tool="Read", description="한글"), ensure_ascii=False)
+        cut_last = last.encode("utf-8")[: last.encode("utf-8").index("한".encode("utf-8")) + 1]
+        raw = b"\n".join([first.encode("utf-8"), broken_middle, third.encode("utf-8"), cut_last])
+        entries = harness_files.read_activity(self.make_activity_file(raw))
+        self.assertEqual([entry["event"] for entry in entries], ["tool", "turn_end"])
+        self.assertEqual(entries[0]["description"], "목록 보기")
+
+    def test_decode_activity_lines_keeps_hangul_without_replacement_characters(self):
+        line = json.dumps(support.activity_entry(NOW, "tool", tool="Bash", description="한글 설명"), ensure_ascii=False)
+        entries = harness_files.decode_activity_lines(line.encode("utf-8") + b"\n")
+        self.assertEqual(entries[0]["description"], "한글 설명")
+
+    def test_decode_activity_lines_of_empty_bytes(self):
+        self.assertEqual(harness_files.decode_activity_lines(b""), [])
+
+    def test_activity_log_that_disappears_is_empty(self):
+        cycle = self.make_activity_file(b"")
+        (cycle / "activity.log").unlink()
+        self.assertEqual(harness_files.read_activity(cycle), [])
+
+    def test_activity_log_that_is_a_folder_raises_os_error(self):
+        harness = support.make_harness(self.root, name="펭귄")
+        cycle = support.make_cycle(harness, "coupon")
+        (cycle / "activity.log").mkdir()
+        with self.assertRaises(OSError):
+            harness_files.read_activity(cycle)
+
+    def test_session_and_requirement_missing_file_disappearing_is_none(self):
+        harness = support.make_harness(self.root, name="펭귄")
+        cycle = support.make_cycle(harness, "coupon")
+        self.assertIsNone(harness_files.read_session_id(cycle))
+        self.assertIsNone(harness_files.read_requirement_line(cycle))
+
+    def test_session_file_that_is_a_folder_raises_os_error(self):
+        harness = support.make_harness(self.root, name="펭귄")
+        cycle = support.make_cycle(harness, "coupon")
+        (cycle / "session").mkdir()
+        with self.assertRaises(OSError):
+            harness_files.read_session_id(cycle)
+
+
+def make_record_text(history_times, options=None) -> str:
+    rows = [(time, "-", "-", "시작", "사람", "./cycle start") for time in history_times]
+    return support.format_record("coupon", support.DEFAULT_POSITION, options or {}, rows)
+
+
+class ReadStartedAtTest(unittest.TestCase):
+    def test_cases_follow_harness_cycle_started_at(self):
+        for started_day, history_times, expected in support.STARTED_AT_CASES:
+            with self.subTest(started_day=started_day, history_times=history_times):
+                options = {"시작일": started_day}
+                record_text = make_record_text(history_times, options)
+                self.assertEqual(harness_files.read_started_at(record_text, options), expected)
+
+    def test_uses_first_matching_row(self):
+        options = {"시작일": "2026-12-03"}
+        record_text = make_record_text(["12-03 01:42", "12-03 02:10"], options)
+        self.assertEqual(harness_files.read_started_at(record_text, options), datetime.datetime(2026, 12, 3, 1, 42))
+
+    def test_missing_start_day_option_is_none(self):
+        record_text = make_record_text(["12-03 01:42"])
+        self.assertIsNone(harness_files.read_started_at(record_text, {}))
+
+
+class ReadEndedAtTest(unittest.TestCase):
+    STARTED_AT = datetime.datetime(2026, 12, 30, 23, 0)
+
+    @staticmethod
+    def history_rows(times):
+        return [{"time": time, "task": "-", "version": "-", "action": "시작", "actor": "사람", "content": "-"} for time in times]
+
+    def test_last_row_time(self):
+        history = self.history_rows(["12-30 23:00", "12-30 23:40"])
+        self.assertEqual(harness_files.read_ended_at(history, self.STARTED_AT), datetime.datetime(2026, 12, 30, 23, 40))
+
+    def test_year_increases_when_month_day_goes_back(self):
+        history = self.history_rows(["12-30 23:00", "12-31 23:50", "01-01 00:10", "01-02 09:00"])
+        self.assertEqual(harness_files.read_ended_at(history, self.STARTED_AT), datetime.datetime(2027, 1, 2, 9, 0))
+
+    def test_unreadable_last_row_is_none(self):
+        history = self.history_rows(["12-30 23:00", "-"])
+        self.assertIsNone(harness_files.read_ended_at(history, self.STARTED_AT))
+
+    def test_impossible_date_is_none(self):
+        history = self.history_rows(["12-30 23:00", "02-30 10:00"])
+        self.assertIsNone(harness_files.read_ended_at(history, self.STARTED_AT))
+
+    def test_empty_history_is_none(self):
+        self.assertIsNone(harness_files.read_ended_at([], self.STARTED_AT))
+
+    def test_unreadable_middle_row_does_not_break_year_count(self):
+        history = self.history_rows(["12-30 23:00", "알 수 없음", "01-01 00:10"])
+        self.assertEqual(harness_files.read_ended_at(history, self.STARTED_AT), datetime.datetime(2027, 1, 1, 0, 10))
 
 
 class RunningAgentsTest(unittest.TestCase):
