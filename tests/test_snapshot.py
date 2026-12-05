@@ -31,7 +31,7 @@ class SnapshotTestCase(unittest.TestCase):
         return support.make_cycle(
             self.harness,
             cycle_name,
-            position={"상태": state},
+            position={"진행": state},
             activity=[support.activity_entry(last_time, "tool", tool="Bash", target="ls")],
             record_modified_at=last_time - timedelta(seconds=30),
             **cycle_options,
@@ -72,7 +72,7 @@ class LastActivityTest(SnapshotTestCase):
         cycle = support.make_cycle(
             self.harness,
             "stopped",
-            position={"상태": "중지"},
+            position={"진행": "중지"},
             activity=[support.activity_entry(NOW - timedelta(minutes=20), "tool", tool="Bash", target="ls")],
             record_modified_at=record_time,
         )
@@ -138,14 +138,14 @@ class CycleValueTest(SnapshotTestCase):
         cycle = support.make_cycle(
             self.harness,
             "done",
-            position={"상태": "완료"},
+            position={"진행": "완료"},
             activity=[support.activity_entry(NOW, "agent_start", agent="design-agent", agent_id="a1")],
         )
         value = self.build_cycle(cycle)
         self.assertTrue(value["is_finished"])
         self.assertEqual(value["running_agents"], [])
 
-    def test_developer_value(self):
+    def test_cycle_status_value(self):
         turn_end_time = NOW - timedelta(seconds=20)
         cycle = support.make_cycle(
             self.harness,
@@ -159,7 +159,7 @@ class CycleValueTest(SnapshotTestCase):
         )
         value = self.build_cycle(cycle)
         self.assertEqual(
-            value["developer"],
+            value["cycle_status"],
             {
                 "state": "응답 기다리는 중",
                 "pid": CLAUDE_PID,
@@ -171,7 +171,7 @@ class CycleValueTest(SnapshotTestCase):
         )
         self.assertEqual(value["conversation_id"], "here-conversation")
 
-    def test_developer_waiting_and_disconnected(self):
+    def test_cycle_status_waiting_and_disconnected(self):
         waiting = support.make_cycle(
             self.harness,
             "waiting",
@@ -180,33 +180,33 @@ class CycleValueTest(SnapshotTestCase):
         disconnected = support.make_cycle(
             self.harness, "disconnected", activity=[support.activity_entry(NOW, "turn_start", pid=CLAUDE_PID + 1)]
         )
-        waiting_developer = self.build_cycle(waiting)["developer"]
-        self.assertEqual((waiting_developer["state"], waiting_developer["detail"]), ("입력 기다리는 중", "idle_prompt"))
-        disconnected_developer = self.build_cycle(disconnected)["developer"]
-        self.assertEqual((disconnected_developer["state"], disconnected_developer["pid"]), ("끊김", CLAUDE_PID + 1))
+        waiting_cycle = self.build_cycle(waiting)["cycle_status"]
+        self.assertEqual((waiting_cycle["state"], waiting_cycle["detail"]), ("입력 기다리는 중", "idle_prompt"))
+        disconnected_cycle = self.build_cycle(disconnected)["cycle_status"]
+        self.assertEqual((disconnected_cycle["state"], disconnected_cycle["pid"]), ("끊김", CLAUDE_PID + 1))
 
-    def test_finished_cycle_developer_is_judged(self):
+    def test_finished_cycle_status_is_judged(self):
         cycle = support.make_cycle(
             self.harness,
             "done",
-            position={"상태": "완료"},
+            position={"진행": "완료"},
             activity=[support.activity_entry(NOW, "turn_end", pid=CLAUDE_PID)],
         )
-        self.assertEqual(self.build_cycle(cycle)["developer"]["state"], "응답 기다리는 중")
+        self.assertEqual(self.build_cycle(cycle)["cycle_status"]["state"], "응답 기다리는 중")
 
-    def test_developer_without_record(self):
+    def test_cycle_status_without_record(self):
         cycle = support.make_cycle(self.harness, "fresh")
         self.assertEqual(
-            self.build_cycle(cycle)["developer"],
+            self.build_cycle(cycle)["cycle_status"],
             {"state": "기록 없음", "pid": None, "time": None, "event": None, "detail": None, "session_id": None},
         )
 
-    def test_developer_pid_is_kept_as_recorded(self):
+    def test_cycle_status_pid_is_kept_as_recorded(self):
         cycle = support.make_cycle(
             self.harness, "odd-pid", activity=[support.activity_entry(NOW, "turn_start", pid="4242")]
         )
-        developer = self.build_cycle(cycle)["developer"]
-        self.assertEqual((developer["state"], developer["pid"]), ("알 수 없음", "4242"))
+        status = self.build_cycle(cycle)["cycle_status"]
+        self.assertEqual((status["state"], status["pid"]), ("알 수 없음", "4242"))
 
     def test_missing_position_values_are_dash(self):
         cycle = self.harness / "cycles" / "bare"
@@ -284,7 +284,7 @@ class CurrentActionAndReportTest(SnapshotTestCase):
         cycle = support.make_cycle(
             self.harness,
             "done",
-            position={"상태": "완료"},
+            position={"진행": "완료"},
             activity=[
                 support.activity_entry(NOW - timedelta(seconds=5), "tool", tool="Bash", target="ls"),
                 support.activity_entry(NOW, "turn_end", report="끝냈다."),
@@ -304,8 +304,8 @@ class CurrentActionAndReportTest(SnapshotTestCase):
 class HarnessValueTest(SnapshotTestCase):
     def test_include_finished(self):
         support.make_cycle(self.harness, "active")
-        support.make_cycle(self.harness, "done", position={"상태": "완료"})
-        support.make_cycle(self.harness, "stopped", position={"상태": "중지"})
+        support.make_cycle(self.harness, "done", position={"진행": "완료"})
+        support.make_cycle(self.harness, "stopped", position={"진행": "중지"})
         active_only = snapshot.build_harness(str(self.harness), NOW, include_finished=False)
         everything = snapshot.build_harness(str(self.harness), NOW, include_finished=True)
         self.assertEqual([cycle["name"] for cycle in active_only["cycles"]], ["active"])
@@ -534,7 +534,7 @@ class WorkSecondsTest(SnapshotTestCase):
         return support.activity_entry(moment, event, agent="design-agent", agent_id=agent_id, pid=CLAUDE_PID)
 
     def make_finished_cycle(self, **cycle_options):
-        return support.make_cycle(self.harness, "coupon", position={"상태": "완료"}, **cycle_options)
+        return support.make_cycle(self.harness, "coupon", position={"진행": "완료"}, **cycle_options)
 
     def test_agent_started_in_rotated_file_and_stopped_in_log(self):
         cycle = self.make_finished_cycle(
@@ -600,7 +600,7 @@ class RotatedActivityCacheTest(SnapshotTestCase):
         return support.make_cycle(
             self.harness,
             f"coupon-{state}",
-            position={"상태": state},
+            position={"진행": state},
             activity=[self.agent_entry("agent_start", 30), self.agent_entry("agent_stop", 40)],
             rotated_activity={1: [self.agent_entry("agent_start", 0), self.agent_entry("agent_stop", 10, "a1")]},
         )

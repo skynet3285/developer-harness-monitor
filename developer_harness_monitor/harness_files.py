@@ -2,8 +2,8 @@
 
 하네스 파일의 경로와 형식에 기대는 코드는 모두 이 모듈에 있다. 하네스의 형식이 바뀌면 이 모듈만 고친다.
 형식은 하네스의 `init`(harness.local.json), `cycle`(record.md, brief.md 읽기),
-`.claude/hooks/cycle-activity.py`(activity.log, session 쓰기)를 따른다. 개발자 상태 판단(`find_developer_state`)은
-하네스 `cycle`의 `developer_state()`와 같은 규칙이다.
+`.claude/hooks/cycle-activity.py`(activity.log, session 쓰기)를 따른다. 사이클 상태 판단(`find_cycle_status`)은
+하네스 `cycle`이 사이클 상태를 정하는 규칙과 같다.
 
 이 모듈의 함수는 파일을 읽기만 한다. 쓰거나 지우거나 만들지 않는다.
 """
@@ -33,7 +33,9 @@ POSITION_STAGE = "단계"
 POSITION_ROUND = "회차"
 POSITION_VERSION = "버전"
 POSITION_FEEDBACK = "피드백"
-POSITION_STATE = "상태"
+POSITION_STATE = "진행"
+# 이전 형식의 record.md는 진행을 "상태"라는 키로 적었다.
+POSITION_STATE_OLD_KEY = "상태"
 
 # record.md "옵션"의 키
 OPTION_TARGET_REPOSITORY = "대상 저장소"
@@ -55,23 +57,23 @@ EVENT_AGENT_START = "agent_start"
 EVENT_AGENT_STOP = "agent_stop"
 EVENT_REPORT = "report"
 
-# 개발자 상태. 하네스 `cycle`이 출력하는 글과 같다.
-DEVELOPER_WORKING = "일하는 중"
-DEVELOPER_WAITING_REPLY = "응답 기다리는 중"
-DEVELOPER_WAITING_PERMISSION = "권한 확인 기다리는 중"
-DEVELOPER_WAITING_INPUT = "입력 기다리는 중"
-DEVELOPER_API_ERROR = "API 오류"
-DEVELOPER_ENDED = "끝남"
-DEVELOPER_DISCONNECTED = "끊김"
-DEVELOPER_UNKNOWN = "알 수 없음"
-DEVELOPER_NO_RECORD = "기록 없음"
+# 사이클 상태. 하네스 `cycle`이 출력하는 글과 같다.
+CYCLE_STATUS_WORKING = "일하는 중"
+CYCLE_STATUS_WAITING_REPLY = "응답 기다리는 중"
+CYCLE_STATUS_WAITING_PERMISSION = "권한 확인 기다리는 중"
+CYCLE_STATUS_WAITING_INPUT = "입력 기다리는 중"
+CYCLE_STATUS_API_ERROR = "API 오류"
+CYCLE_STATUS_ENDED = "끝남"
+CYCLE_STATUS_DISCONNECTED = "끊김"
+CYCLE_STATUS_UNKNOWN = "알 수 없음"
+CYCLE_STATUS_NO_RECORD = "기록 없음"
 
-# 권한 확인이나 입력을 기다린다는 뜻의 notification `detail`과 그때의 개발자 상태.
-# 그 밖의 알림(auth_success 등)은 개발자 상태를 바꾸지 않는다.
+# 권한 확인이나 입력을 기다린다는 뜻의 notification `detail`과 그때의 사이클 상태.
+# 그 밖의 알림(auth_success 등)은 사이클 상태를 바꾸지 않는다.
 WAITING_NOTIFICATIONS = {
-    "permission_prompt": DEVELOPER_WAITING_PERMISSION,
-    "idle_prompt": DEVELOPER_WAITING_INPUT,
-    "elicitation_dialog": DEVELOPER_WAITING_INPUT,
+    "permission_prompt": CYCLE_STATUS_WAITING_PERMISSION,
+    "idle_prompt": CYCLE_STATUS_WAITING_INPUT,
+    "elicitation_dialog": CYCLE_STATUS_WAITING_INPUT,
 }
 
 HISTORY_FIELDS = ("time", "task", "version", "action", "actor", "content")
@@ -79,7 +81,7 @@ HISTORY_FIELDS = ("time", "task", "version", "action", "actor", "content")
 OPTIONS_SECTION = re.compile(r"^## 옵션\n(.*?)(?=^## |\Z)", re.M | re.S)
 # "- 대상 저장소: workspace/developer-harness-monitor"
 OPTION_LINE = re.compile(r"- ([^:]+):\s*(.*)")
-# "- 작업: 설계 / 단계: - / 회차: 1 / 버전: v1 / 피드백: 0 / 상태: 작성 중"
+# "- 작업: 설계 / 단계: - / 회차: 1 / 버전: v1 / 피드백: 0 / 진행: 작성 중"
 POSITION_LINE = re.compile(r"^## 현재 위치\n- (.+)", re.M)
 HISTORY_SECTION = re.compile(r"^## 이력\n(.*?)(?=^## |\Z)", re.M | re.S)
 # 피드백 칸의 수: "3"의 3. 두 쪽으로 나눠 센 형식 "개발자 2, 사람 1"에서는 2와 1이다.
@@ -142,6 +144,7 @@ def read_options(record_text: str) -> Dict[str, str]:
 
 
 def read_position(record_text: str) -> Dict[str, str]:
+    """현재 위치 줄의 `키: 값`. 진행을 "상태"라는 키로 적은 이전 형식도 "진행"으로 읽는다."""
     match = POSITION_LINE.search(record_text)
     if not match:
         return {}
@@ -149,6 +152,8 @@ def read_position(record_text: str) -> Dict[str, str]:
     for part in match.group(1).split(" / "):
         key, _, value = part.partition(":")
         position[key.strip()] = value.strip()
+    if POSITION_STATE not in position and POSITION_STATE_OLD_KEY in position:
+        position[POSITION_STATE] = position.pop(POSITION_STATE_OLD_KEY)
     return position
 
 
@@ -380,38 +385,38 @@ def is_valid_pid(value) -> bool:
     return isinstance(value, int) and not isinstance(value, bool) and value > 0
 
 
-def is_meaningful_for_developer_state(entry: dict) -> bool:
-    """개발자 상태를 정하는 기록이면 True. 권한 확인이나 입력을 기다리는 알림이 아닌 notification은 건너뛴다."""
+def is_meaningful_for_cycle_status(entry: dict) -> bool:
+    """사이클 상태를 정하는 기록이면 True. 권한 확인이나 입력을 기다리는 알림이 아닌 notification은 건너뛴다."""
     return entry.get("event") != EVENT_NOTIFICATION or entry.get("detail") in WAITING_NOTIFICATIONS
 
 
-def find_developer_state(
+def find_cycle_status(
     entries: List[dict], is_claude_running: Callable[[int], bool]
 ) -> Tuple[str, Optional[dict]]:
-    """activity.log의 마지막 기록으로 판단한 개발자 상태(`DEVELOPER_*`)와 그 기록. 기록이 없으면 (기록 없음, None).
+    """activity.log의 마지막 기록으로 판단한 사이클 상태(`CYCLE_STATUS_*`)와 그 기록. 기록이 없으면 (기록 없음, None).
 
     `is_claude_running`은 pid를 받아 그 프로세스가 살아 있는 Claude Code인지 돌려준다.
     기록 사이의 시간으로는 판단하지 않는다. 모델이 생각하는 동안에는 몇 분씩 기록이 없을 수 있다.
     """
-    meaningful_entries = [entry for entry in entries if is_meaningful_for_developer_state(entry)]
+    meaningful_entries = [entry for entry in entries if is_meaningful_for_cycle_status(entry)]
     if not meaningful_entries:
-        return DEVELOPER_NO_RECORD, None
+        return CYCLE_STATUS_NO_RECORD, None
     last_entry = meaningful_entries[-1]
     event = last_entry.get("event")
     if event == EVENT_SESSION_END:
-        return DEVELOPER_ENDED, last_entry
+        return CYCLE_STATUS_ENDED, last_entry
     pid = last_entry.get("pid")
     if not is_valid_pid(pid):
-        return DEVELOPER_UNKNOWN, last_entry
+        return CYCLE_STATUS_UNKNOWN, last_entry
     if not is_claude_running(pid):
-        return DEVELOPER_DISCONNECTED, last_entry
+        return CYCLE_STATUS_DISCONNECTED, last_entry
     if event == EVENT_TURN_END:
-        return DEVELOPER_WAITING_REPLY, last_entry
+        return CYCLE_STATUS_WAITING_REPLY, last_entry
     if event == EVENT_NOTIFICATION:
         return WAITING_NOTIFICATIONS[last_entry.get("detail")], last_entry
     if event == EVENT_TURN_ERROR:
-        return DEVELOPER_API_ERROR, last_entry
-    return DEVELOPER_WORKING, last_entry
+        return CYCLE_STATUS_API_ERROR, last_entry
+    return CYCLE_STATUS_WORKING, last_entry
 
 
 def is_agent_disconnected(
@@ -423,7 +428,7 @@ def is_agent_disconnected(
     """에이전트의 마지막 기록으로 보아 그 에이전트가 끊겼으면 True.
 
     끝난 사이클이거나, 그 기록 뒤(같은 시각 포함)에 같은 `session_id`의 `session_end`가 있거나, `pid`가 양의 정수가
-    아니거나, `pid`의 프로세스가 살아 있는 Claude Code가 아니면 끊긴 것이다. 개발자 상태 판단(`find_developer_state`)과
+    아니거나, `pid`의 프로세스가 살아 있는 Claude Code가 아니면 끊긴 것이다. 사이클 상태 판단(`find_cycle_status`)과
     같은 규칙을 사이클의 마지막 기록 대신 에이전트의 마지막 기록에 적용한다. 끝난 사이클이면 `is_claude_running`을
     부르지 않는다.
     """

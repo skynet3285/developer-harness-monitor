@@ -46,7 +46,7 @@ class WebTestCase(support.MonitorTestCase):
             ],
             record_modified_at=now - timedelta(minutes=4),
         )
-        support.make_cycle(self.harness, "done", position={"상태": "완료"})
+        support.make_cycle(self.harness, "done", position={"진행": "완료"})
         self.assert_succeeded(self.run_cli("add", str(self.harness)))
 
 
@@ -234,7 +234,7 @@ class WebWorkSecondsTest(WebTestCase):
         support.make_cycle(
             self.harness,
             "measured",
-            position={"상태": "완료"},
+            position={"진행": "완료"},
             activity=[
                 support.activity_entry(start, "agent_start", agent="design-agent", agent_id="d1"),
                 support.activity_entry(start + timedelta(minutes=15), "agent_stop", agent="design-agent", agent_id="d1"),
@@ -356,9 +356,9 @@ class DashboardFileTest(unittest.TestCase):
         self.assertNotIn("innerHTML", self.dashboard)
         self.assertIn("REFRESH_SECONDS = 3", self.dashboard)
 
-    def test_developer_column_and_highlights(self):
-        self.assertIn("<th>개발자</th>", self.dashboard)
-        for row_class in ("developer-disconnected", "developer-waiting", "developer-waiting-reply"):
+    def test_cycle_status_column_and_highlights(self):
+        self.assertIn("<th>사이클 상태</th>", self.dashboard)
+        for row_class in ("cycle-status-disconnected", "cycle-status-waiting", "cycle-status-waiting-reply"):
             self.assertIn(f"tr.{row_class} td", self.dashboard)
         for state in ("끊김", "권한 확인 기다리는 중", "입력 기다리는 중", "응답 기다리는 중", "끝남"):
             self.assertIn(f'"{state}":', self.dashboard)
@@ -409,10 +409,10 @@ class DashboardFileTest(unittest.TestCase):
     def test_summary_bar(self):
         for text in ('id="summary"', 'id="summary-harnesses"', 'id="summary-in-progress"', 'id="summary-attention"',
                      'id="summary-attention-detail"', "summarizeStatus", "renderSummary", "하네스", "진행 중인 사이클",
-                     "확인이 필요한 개발자"):
+                     "확인이 필요한 사이클"):
             self.assertIn(text, self.dashboard)
         summarize = re.search(r"function summarizeStatus\(status\) \{.*?\n  \}\n", self.dashboard, re.S).group(0)
-        self.assertIn("DEVELOPER_ROW_CLASSES", summarize)
+        self.assertIn("CYCLE_STATUS_ROW_CLASSES", summarize)
         self.assertIn("is_finished", summarize)
 
     def test_status_badges(self):
@@ -497,7 +497,7 @@ class DashboardFileTest(unittest.TestCase):
         in_progress = re.search(r"function inProgressCells\(.*?\n  \}\n", script, re.S).group(0)
         self.assertIn("describeCurrentActionSummary", in_progress)
         self.assertNotIn("subtext", in_progress)
-        self.assertNotIn("developerCell", in_progress)
+        self.assertNotIn("cycleStatusCell", in_progress)
         summary = re.search(r"function describeCurrentActionSummary\(.*?\n  \}\n", script, re.S).group(0)
         self.assertIn("description", summary)
         self.assertNotIn("target", summary)
@@ -505,21 +505,22 @@ class DashboardFileTest(unittest.TestCase):
     def test_shows_phase_and_detail_instead_of_position(self):
         script = self.script_text()
         self.assertIn("cycle.progress.phase", script)
-        self.assertIn('["진행", makeProgressSteps(detail.progress)]', script)
+        self.assertIn('["작업 상태", makePhaseFact(detail)]', script)
+        self.assertIn("makeProgressSteps(detail.progress)", self.function_text("makePhaseFact"))
         self.assertIn("row.version_label", script)
         for old_name in ("describePosition", "describeFeedbackCounts", '"위치"'):
             self.assertNotIn(old_name, script)
 
     def test_detail_column_does_not_wrap(self):
         self.assertIn('className: "detail"', self.script_text())
-        rule = re.search(r"td\.developer,\s*td\.detail\s*\{([^}]*)\}", self.style_text())
+        rule = re.search(r"td\.cycle-status,\s*td\.detail\s*\{([^}]*)\}", self.style_text())
         self.assertIsNotNone(rule)
         self.assertIn("white-space: nowrap", rule.group(1))
 
     def test_working_duration_flows_from_gray_to_text_color(self):
         script = self.script_text()
         style = self.style_text()
-        self.assertIn("DEVELOPER_WORKING", script)
+        self.assertIn("CYCLE_STATUS_WORKING", script)
         self.assertIn("syncDurationWave", script)
         self.assertIn("animationDelay", script)
         self.assertIn("@keyframes duration-flow", style)
@@ -605,7 +606,7 @@ class DashboardFileTest(unittest.TestCase):
 
     def test_cycles_table_header_has_work_time_after_start_without_duration(self):
         header_row = re.search(r"<thead>\s*<tr>(.*?)</tr>", self.dashboard, re.S).group(1)
-        self.assertIn('<th>시작</th><th class="col-duration">작업 시간</th><th>상태</th>', header_row)
+        self.assertIn('<th>시작</th><th class="col-duration">작업 시간</th><th>작업 상태</th>', header_row)
         self.assertNotIn("걸린 시간", header_row)
 
     def test_work_time_cells_share_duration_class_and_animation(self):

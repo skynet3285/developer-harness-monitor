@@ -37,9 +37,9 @@ COLUMN_GAP = "  "
 ELLIPSIS = "…"
 EMPTY_CELL = "-"
 IDLE_STATE = "쉬는 중"
-PS_HEADERS = ["하네스", "사이클", "시작", "작업 시간", "상태", "세부", "개발자", "에이전트", "마지막 활동", "지금 하는 일"]
+PS_HEADERS = ["하네스", "사이클", "시작", "작업 시간", "작업 상태", "세부", "사이클 상태", "에이전트", "마지막 활동", "지금 하는 일"]
 LIST_HEADERS = ["하네스", "경로", "진행 중인 사이클"]
-TIMELINE_HEADERS = ["시작", "끝", "걸린 시간", "작업 시간", "사이클", "상태", "세부", "개발자", "지금 하는 일"]
+TIMELINE_HEADERS = ["시작", "끝", "걸린 시간", "작업 시간", "사이클", "작업 상태", "세부", "사이클 상태", "지금 하는 일"]
 START_COLUMN_WIDTH = len("YYYY-MM-DD HH:MM")
 UNKNOWN_DATE_LINE = "시작 시각 없음"
 DETAIL_SEPARATOR = " · "
@@ -92,17 +92,16 @@ def truncate_to_width(text: str, max_width: int) -> str:
 
 
 def format_table(rows: List[List[str]], terminal_width: Optional[int]) -> List[str]:
-    """첫 줄이 머리글인 표. 줄이 `terminal_width`를 넘으면 마지막 칸을 잘라 `…`을 붙인다. None이면 자르지 않는다."""
+    """첫 줄이 머리글인 표. 줄이 `terminal_width`를 넘으면 끝을 잘라 `…`을 붙인다. None이면 자르지 않는다.
+
+    마지막 칸은 폭을 맞추지 않으므로 보통 마지막 칸이 잘린다. 앞쪽 칸만으로 폭을 넘으면 앞쪽 칸도 잘린다.
+    """
     leading_column_count = len(rows[0]) - 1
     widths = [max(display_width(row[index]) for row in rows) for index in range(leading_column_count)]
     lines = []
     for row in rows:
-        prefix = "".join(pad(cell, width) + COLUMN_GAP for cell, width in zip(row, widths))
-        last_cell = row[-1]
-        if terminal_width is not None:
-            available_width = max(terminal_width - display_width(prefix), display_width(ELLIPSIS))
-            last_cell = truncate_to_width(last_cell, available_width)
-        lines.append(prefix + last_cell)
+        line = "".join(pad(cell, width) + COLUMN_GAP for cell, width in zip(row, widths)) + row[-1]
+        lines.append(line if terminal_width is None else truncate_to_width(line, terminal_width))
     return lines
 
 
@@ -202,18 +201,18 @@ def describe_recent_action(action: dict, now: datetime.datetime) -> str:
     return " ".join(part for part in parts if part)
 
 
-def describe_developer(developer: dict, now: datetime.datetime) -> str:
-    """`show`의 개발자 줄. `일하는 중 (프로세스 996003, 02:10:53 기록 기준)`.
+def describe_cycle_status(status: dict, now: datetime.datetime) -> str:
+    """`show`의 사이클 상태 줄. `일하는 중 (프로세스 996003, 02:10:53 기록 기준)`.
 
-    알 수 없음이면 기록의 pid 값이 무엇이든 `프로세스 ID 없음`이다. 기록이 없거나 읽지 못했으면 상태만 쓴다.
+    알 수 없음이면 기록의 pid 값이 무엇이든 `프로세스 ID 없음`이다. 기록이 없거나 읽지 못했으면 사이클 상태만 쓴다.
     """
-    state = developer["state"]
-    if developer["time"] is None:
+    state = status["state"]
+    if status["time"] is None:
         return state
-    clock = format_clock(developer["time"], now)
-    if state == harness_files.DEVELOPER_UNKNOWN:
+    clock = format_clock(status["time"], now)
+    if state == harness_files.CYCLE_STATUS_UNKNOWN:
         return f"{state} ({clock} 기록 기준, 프로세스 ID 없음)"
-    return f"{state} (프로세스 {developer['pid']}, {clock} 기록 기준)"
+    return f"{state} (프로세스 {status['pid']}, {clock} 기록 기준)"
 
 
 def describe_progress_detail(cycle: dict) -> str:
@@ -242,8 +241,8 @@ def format_duration(duration_seconds: Optional[int]) -> str:
     return format_elapsed(duration_seconds)
 
 
-def describe_cycle_state(cycle: dict) -> str:
-    """상태 칸. 사이클을 읽지 못했으면 `오류: <이유>`, 아니면 요구사항 정의, 설계, 실행, 완료, 중지 중 하나."""
+def describe_phase(cycle: dict) -> str:
+    """작업 상태 칸. 사이클을 읽지 못했으면 `오류: <이유>`, 아니면 요구사항 정의, 설계, 실행, 완료, 중지 중 하나."""
     if cycle["error"]:
         return f"오류: {cycle['error']}"
     return cycle["progress"]["phase"]
@@ -255,9 +254,9 @@ def make_cycle_row(label: str, cycle: dict, now: datetime.datetime) -> List[str]
         cycle["name"],
         format_moment(cycle["started_at"]),
         format_duration(cycle.get("work_seconds")),
-        describe_cycle_state(cycle),
+        describe_phase(cycle),
         describe_progress_detail(cycle),
-        cycle["developer"]["state"],
+        cycle["cycle_status"]["state"],
         describe_running_agents(cycle),
         describe_last_activity_time(cycle, now),
         describe_current_action(cycle),
@@ -267,7 +266,7 @@ def make_cycle_row(label: str, cycle: dict, now: datetime.datetime) -> List[str]
 def make_harness_only_row(label: str, state_text: str) -> List[str]:
     row = [EMPTY_CELL] * len(PS_HEADERS)
     row[0] = label
-    row[PS_HEADERS.index("상태")] = state_text
+    row[PS_HEADERS.index("작업 상태")] = state_text
     return row
 
 
@@ -305,11 +304,11 @@ def render_ps(config_dir: Path, include_finished: bool) -> str:
 # ---------- 하네스 기준 보기 ----------
 
 def make_timeline_row(cycle: dict) -> List[str]:
-    """`TIMELINE_HEADERS` 순서의 표 줄. 끝난 사이클은 개발자, 지금 하는 일이 `-`다."""
+    """`TIMELINE_HEADERS` 순서의 표 줄. 끝난 사이클은 사이클 상태, 지금 하는 일이 `-`다."""
     if cycle["is_finished"]:
-        developer_state = current_action = EMPTY_CELL
+        cycle_status = current_action = EMPTY_CELL
     else:
-        developer_state = cycle["developer"]["state"]
+        cycle_status = cycle["cycle_status"]["state"]
         current_action = describe_current_action(cycle)
     return [
         format_moment(cycle["started_at"]),
@@ -317,9 +316,9 @@ def make_timeline_row(cycle: dict) -> List[str]:
         format_duration(cycle["duration_seconds"]),
         format_duration(cycle.get("work_seconds")),
         cycle["name"],
-        describe_cycle_state(cycle),
+        describe_phase(cycle),
         describe_progress_detail(cycle),
-        developer_state,
+        cycle_status,
         current_action,
     ]
 
@@ -521,12 +520,11 @@ def print_cycle_detail(detail: dict, daemon_port: Optional[int]) -> None:
     print(f"끝: {format_moment(detail['ended_at'])}")
     print(f"걸린 시간: {format_duration(detail['duration_seconds'])}")
     print(f"작업 시간: {format_duration(detail.get('work_seconds'))}")
-    print(f"상태: {detail['progress']['phase']}")
-    print(f"진행: {progress.describe_steps(detail['progress'])}")
+    print(f"작업 상태: {progress.describe_steps(detail['progress'])}")
     print(f"세부: {describe_progress_detail(detail)}")
     if detail["progress"]["feedback_left"]:
         print(f"피드백 상한: {detail['progress']['feedback_left']}")
-    print(f"개발자: {describe_developer(detail['developer'], now)}")
+    print(f"사이클 상태: {describe_cycle_status(detail['cycle_status'], now)}")
     print(f"마지막 활동: {describe_last_activity(detail, now)}")
     print(f"--here 대화 ID: {detail['conversation_id'] or EMPTY_CELL}")
     print_section("실행 중인 에이전트", [describe_running_agent(agent, now) for agent in detail["running_agents"]])

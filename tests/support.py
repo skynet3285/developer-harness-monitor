@@ -35,7 +35,7 @@ DEFAULT_POSITION = {
     "회차": "1",
     "버전": "v1",
     "피드백": "0",
-    "상태": "작성 중",
+    "진행": "작성 중",
 }
 DEFAULT_OPTIONS = {
     "시작일": "2026-12-03",
@@ -197,7 +197,7 @@ def make_timed_cycle(
     if ended_at is not None:
         history.append((format_history_time(ended_at), "-", "-", "중지" if state == "중지" else "완료", "개발자", "끝"))
     return make_cycle(
-        harness, cycle_name, position={**cycle_options.pop("position", {}), "상태": state}, options=options,
+        harness, cycle_name, position={**cycle_options.pop("position", {}), "진행": state}, options=options,
         history=history, **cycle_options,
     )
 
@@ -244,7 +244,7 @@ class TimelineFixture:
             self.penguin_a, "new-year", datetime.datetime(2025, 12, 31, 23, 50), "완료", datetime.datetime(2026, 1, 1, 0, 20),
         )
         make_cycle(
-            self.penguin_a, "no-history", position={"상태": "완료"}, history=[],
+            self.penguin_a, "no-history", position={"진행": "완료"}, history=[],
             record_modified_at=self.NO_HISTORY_MODIFIED_AT,
         )
 
