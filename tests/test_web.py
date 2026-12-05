@@ -499,9 +499,17 @@ class DashboardFileTest(unittest.TestCase):
         self.assertIn("description", summary)
         self.assertNotIn("target", summary)
 
-    def test_position_column_does_not_wrap(self):
-        self.assertIn('className: "position"', self.script_text())
-        rule = re.search(r"td\.session,\s*td\.position\s*\{([^}]*)\}", self.style_text())
+    def test_shows_phase_and_detail_instead_of_position(self):
+        script = self.script_text()
+        self.assertIn("cycle.progress.phase", script)
+        self.assertIn('["진행", makeProgressSteps(detail.progress)]', script)
+        self.assertIn("row.version_label", script)
+        for old_name in ("describePosition", "describeFeedbackCounts", '"위치"'):
+            self.assertNotIn(old_name, script)
+
+    def test_detail_column_does_not_wrap(self):
+        self.assertIn('className: "detail"', self.script_text())
+        rule = re.search(r"td\.session,\s*td\.detail\s*\{([^}]*)\}", self.style_text())
         self.assertIsNotNone(rule)
         self.assertIn("white-space: nowrap", rule.group(1))
 

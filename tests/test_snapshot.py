@@ -116,6 +116,16 @@ class CycleValueTest(SnapshotTestCase):
             ("실행", "구현", "1", "v1", "작성 중"),
         )
         self.assertEqual(value["feedback"], {"developer": 1, "human": 0})
+        self.assertEqual(
+            value["progress"],
+            {
+                "phase": "실행",
+                "detail": "구현 › 초안 › 작성 중",
+                "reached_phase": "실행",
+                "feedback_left": "개발자 4번 남음",
+                "is_near_feedback_limit": False,
+            },
+        )
         self.assertFalse(value["is_finished"])
         self.assertEqual(
             value["running_agents"],
@@ -336,6 +346,7 @@ class CycleDetailTest(SnapshotTestCase):
         self.assertEqual(detail["harness"], {"path": str(self.harness), "title": "개발자 펭귄", "label": "개발자 펭귄"})
         self.assertEqual(detail["requirement"], "쿠폰을 만든다.")
         self.assertEqual([row["content"] for row in detail["history"]], [f"줄 {minute}" for minute in range(2, 12)])
+        self.assertEqual({row["version_label"] for row in detail["history"]}, {"초안"})
         self.assertEqual(len(detail["recent_actions"]), 10)
         self.assertEqual(detail["recent_actions"][-1]["event"], "blocked")
         for action in detail["recent_actions"]:
@@ -685,6 +696,7 @@ class UnreadableTest(unittest.TestCase):
         broken = [cycle for cycle in status["harnesses"][0]["cycles"] if cycle["name"] == "done-a"][0]
         self.assertTrue(broken["error"].startswith("읽을 수 없습니다"))
         self.assertEqual((broken["state"], broken["task"], broken["started_at"], broken["running_agents"]), ("-", "-", None, []))
+        self.assertEqual(broken["progress"]["phase"], "-")
 
     def test_record_with_broken_content(self):
         record = self.fixture.penguin_a / "cycles" / "done-a" / "record.md"

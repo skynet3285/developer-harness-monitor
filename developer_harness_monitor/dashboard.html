@@ -182,7 +182,7 @@
   th.col-duration, td.col-duration { text-align: right; white-space: nowrap; font-variant-numeric: tabular-nums; }
   td.last-activity { font-family: ui-monospace, "SFMono-Regular", monospace; font-size: var(--font-size-small); white-space: nowrap; font-variant-numeric: tabular-nums; }
   td.current-action { font-family: ui-monospace, "SFMono-Regular", monospace; font-size: var(--font-size-small); word-break: break-all; }
-  td.session, td.position { white-space: nowrap; }
+  td.session, td.detail { white-space: nowrap; }
   td.current-summary { overflow-wrap: anywhere; }
   tr.clickable-row { cursor: pointer; }
   tr.clickable-row:hover td { box-shadow: inset 0 0 0 999px var(--row-hover-overlay); }
@@ -205,7 +205,15 @@
   td.report { font-size: var(--font-size-small); color: var(--muted); }
   td.history-time { white-space: nowrap; color: var(--time-text); font-variant-numeric: tabular-nums; }
   .cell-subtext { font-size: var(--font-size-small); color: var(--muted); }
-  td.feedback-warning .cell-subtext { color: var(--warning-text); font-weight: 600; }
+  td.feedback-warning { color: var(--warning-text); font-weight: 600; }
+  .progress-steps { display: inline-flex; flex-wrap: wrap; align-items: center; gap: var(--space-1) var(--space-2); }
+  .progress-step { padding: 2px var(--space-2); border-radius: var(--radius-badge); font-size: var(--font-size-small); font-weight: 700; color: var(--muted); border: 1px solid var(--border); }
+  .progress-step.done { background: var(--badge-neutral-background); color: var(--badge-neutral-text); border-color: transparent; }
+  .progress-step.done::after { content: " ✓"; }
+  .progress-step.current { background: var(--accent); color: var(--accent-text); border-color: transparent; }
+  .progress-step.stopped { background: var(--badge-danger-background); color: var(--badge-danger-text); border-color: transparent; }
+  .progress-step.stopped::after { content: " ✕"; }
+  .progress-separator { color: var(--muted); }
   .badge { display: inline-block; padding: 2px var(--space-2); border-radius: var(--radius-badge); font-size: var(--font-size-small); font-weight: 700; white-space: nowrap; }
   .badge-danger { background: var(--badge-danger-background); color: var(--badge-danger-text); }
   .badge-warning { background: var(--badge-warning-background); color: var(--badge-warning-text); }
@@ -319,7 +327,7 @@
     <table>
       <thead>
         <tr>
-          <th>하네스</th><th>사이클</th><th>시작</th><th class="col-duration">작업 시간</th><th>상태</th><th>세션</th><th>위치</th>
+          <th>하네스</th><th>사이클</th><th>시작</th><th class="col-duration">작업 시간</th><th>상태</th><th>세부</th><th>세션</th>
           <th>에이전트</th><th>마지막 활동</th><th>지금 하는 일</th>
         </tr>
       </thead>
@@ -400,8 +408,20 @@
     "반자동": "info",
     "수동": "orange",
   };
-  const CYCLE_STATE_COMPLETED = "완료";
-  const CYCLE_STATE_STOPPED = "중지";
+  // 상태(요구사항 정의, 설계, 실행, 완료, 중지)와 배지 색. 설계와 실행은 그 일을 맡는 에이전트의 색이다.
+  const PHASE_DONE = "완료";
+  const PHASE_STOPPED = "중지";
+  const PHASE_TONES = {
+    "요구사항 정의": "info",
+    "설계": "accent",
+    "실행": "teal",
+    [PHASE_DONE]: "success",
+    [PHASE_STOPPED]: "neutral",
+  };
+  // 진행 표시줄에 그리는 순서. 중지는 칸이 아니라 멈춘 칸의 표시다.
+  const PHASE_STEPS = ["요구사항 정의", "설계", "실행", PHASE_DONE];
+  const PROGRESS_SEPARATOR = "─";
+  const FEEDBACK_WARNING_MARK = "⚠";
   const CYCLE_ERROR_BADGE_TEXT = "오류";
   const DURATION_HEADER = "걸린 시간";
   const WORK_HEADER = "작업 시간";
@@ -424,8 +444,6 @@
   const IN_PROGRESS_COLUMN_COUNT = 10;
   const FINISHED_COLUMN_COUNT = 6;
   const FINISHED_HEADERS = ["시작", "끝", DURATION_HEADER, WORK_HEADER, "사이클", "결과"];
-  const FEEDBACK_LIMIT_PER_ROUND = 5;
-  const FIRST_ROUND = "1";
   const ALL_YEARS_LABEL = "전체";
   // 끝난 사이클이 이보다 많으면 표 안에서 스크롤하고, 처음에는 일부만 그린 뒤 끝 가까이 스크롤할 때 더 그린다.
   const FINISHED_SCROLL_CYCLE_LIMIT = 5;
@@ -612,32 +630,32 @@
     return `마지막 보고 (${report.agent || EMPTY_CELL} · ${formatClock(report.time)}) ${report.report}`;
   }
 
-  // "실행 · 구현 · v2". 회차는 되돌려 다시 하는 2회차부터 버전 앞에 붙인다("설계 · 2회차 v1").
-  function describePosition(cycle) {
-    if (cycle.task === EMPTY_CELL) return EMPTY_CELL;
-    const parts = [cycle.task];
-    if (cycle.stage !== EMPTY_CELL) parts.push(cycle.stage);
-    const isFirstRound = cycle.round === EMPTY_CELL || cycle.round === FIRST_ROUND;
-    parts.push(isFirstRound ? cycle.version : `${cycle.round}회차 ${cycle.version}`);
-    return parts.join(" · ");
+  // 세부 칸: "구현 › 1차 수정 › 작성 중". 설계 작업의 피드백이 상한에 가까우면 끝에 ⚠를 붙이고 경고 색으로 칠한다.
+  function describeProgressDetail(cycle) {
+    const progress = cycle.progress;
+    if (!progress.is_near_feedback_limit) return { text: progress.detail, className: "detail" };
+    return { text: `${progress.detail} ${FEEDBACK_WARNING_MARK}`, className: "detail feedback-warning" };
   }
 
-  // "개발자 1/5 · 사람 0/5". 피드백 기록이 없으면 "-".
-  function describeFeedbackCounts(feedback) {
-    if (!feedback) return EMPTY_CELL;
-    return `개발자 ${feedback.developer}/${FEEDBACK_LIMIT_PER_ROUND} · 사람 ${feedback.human}/${FEEDBACK_LIMIT_PER_ROUND}`;
-  }
-
-  // 목록의 위치 칸. 피드백이 상한에 가까우면(상한 - 1 이상) 그쪽 횟수를 덧붙이고 경고 색으로 칠한다.
-  function describePositionWithWarning(cycle) {
-    const position = describePosition(cycle);
-    const feedback = cycle.feedback;
-    if (position === EMPTY_CELL || !feedback) return { text: position, className: "position" };
-    const nearLimit = [["개발자", feedback.developer], ["사람", feedback.human]]
-      .filter(([, count]) => count >= FEEDBACK_LIMIT_PER_ROUND - 1)
-      .map(([who, count]) => `${who} ${count}/${FEEDBACK_LIMIT_PER_ROUND}`);
-    if (nearLimit.length === 0) return { text: position, className: "position" };
-    return { text: position, subtext: `피드백 ${nearLimit.join(" · ")}`, className: "position feedback-warning" };
+  // 진행 표시줄: 요구사항 정의 ─ 설계 ─ 실행 ─ 완료. 지나온 칸은 done, 와 있는 칸은 current, 중지한 칸은 stopped.
+  function makeProgressSteps(progress) {
+    const steps = document.createElement("span");
+    steps.className = "progress-steps";
+    const reachedIndex = PHASE_STEPS.indexOf(progress.reached_phase);
+    if (reachedIndex < 0) {
+      steps.textContent = EMPTY_CELL;
+      return steps;
+    }
+    const isDone = progress.phase === PHASE_DONE;
+    const currentClass = progress.phase === PHASE_STOPPED ? "stopped" : "current";
+    PHASE_STEPS.forEach((phase, index) => {
+      if (index > 0) steps.appendChild(makeElement("span", PROGRESS_SEPARATOR, "progress-separator"));
+      let stepClass = "";
+      if (index < reachedIndex || isDone) stepClass = "done";
+      else if (index === reachedIndex) stepClass = currentClass;
+      steps.appendChild(makeElement("span", phase, `progress-step ${stepClass}`.trim()));
+    });
+    return steps;
   }
 
   function describeRunningAgents(cycle) {
@@ -666,17 +684,11 @@
     return badge;
   }
 
-  // 사이클 상태 배지. 사이클을 읽지 못했으면 "오류", 완료는 초록, 중지는 회색, 진행 중인 단계는 강조색.
+  // 사이클 상태 배지. 사이클을 읽지 못했으면 "오류", 아니면 상태(요구사항 정의, 설계, 실행, 완료, 중지)마다 정한 색.
   function cycleStateBadge(cycle) {
     if (cycle.error) return { text: CYCLE_ERROR_BADGE_TEXT, tone: "danger" };
-    switch (cycle.state) {
-      case CYCLE_STATE_COMPLETED:
-        return { text: cycle.state, tone: "success" };
-      case CYCLE_STATE_STOPPED:
-        return { text: cycle.state, tone: "neutral" };
-      default:
-        return { text: cycle.state, tone: "accent" };
-    }
+    const phase = cycle.progress.phase;
+    return { text: phase, tone: PHASE_TONES[phase] || "neutral" };
   }
 
   // 끝난 사이클의 세션은 사이클이 끝난 뒤에도 살아 있을 수 있어 상태와 상관없이 회색이다.
@@ -696,6 +708,11 @@
   // 상태 칸: 배지 아래 작은 글로 오류 이유.
   function cycleStateCell(cycle) {
     return { badge: cycleStateBadge(cycle), subtext: cycle.error || "" };
+  }
+
+  // 끝난 사이클의 결과 칸: 상태 배지(완료, 중지) 아래 작은 글로 세부(PR, push, 커밋, 변경 없음, 중지한 곳). 오류면 이유.
+  function cycleResultCell(cycle) {
+    return { badge: cycleStateBadge(cycle), subtext: cycle.error || cycle.progress.detail };
   }
 
   // 세션 칸: 배지 아래 작은 글로 근거.
@@ -844,8 +861,8 @@
       formatMoment(cycle.started_at),
       workCell(cycle),
       cycleStateCell(cycle),
+      describeProgressDetail(cycle),
       sessionCell(cycle),
-      describePositionWithWarning(cycle),
       describeRunningAgents(cycle),
       { text: describeLastActivity(cycle), title: describeLastActivityDetail(cycle), className: "last-activity" },
       describeCurrentAction(cycle),
@@ -939,7 +956,7 @@
     return [
       { text: cycle.name, href: cycleLinkHref(harness, cycle) },
       cycleStateCell(cycle),
-      describePositionWithWarning(cycle),
+      describeProgressDetail(cycle),
       { badge: sessionBadge(cycle), className: "session" },
       describeRunningAgents(cycle),
       { text: describeLastActivity(cycle), title: describeLastActivityDetail(cycle), className: "last-activity" },
@@ -957,7 +974,7 @@
       durationCell(cycle),
       workCell(cycle),
       { text: cycle.name, href: cycleLinkHref(harness, cycle) },
-      cycleStateCell(cycle),
+      cycleResultCell(cycle),
     ];
   }
 
@@ -971,7 +988,7 @@
       }
       return cycleRows;
     });
-    const headers = ["사이클", "상태", "위치", "세션", "에이전트", "마지막 활동", "지금 하는 일", "시작", DURATION_HEADER, WORK_HEADER];
+    const headers = ["사이클", "상태", "세부", "세션", "에이전트", "마지막 활동", "지금 하는 일", "시작", DURATION_HEADER, WORK_HEADER];
     return [makeElement("h3", "진행 중"), makeTable(headers, rows)];
   }
 
@@ -1186,9 +1203,10 @@
       ["끝", formatMoment(detail.ended_at)],
       ["걸린 시간", formatDuration(detail.duration_seconds)],
       ["작업 시간", formatDuration(detail.work_seconds)],
-      ["위치", describePosition(detail)],
-      ["피드백", describeFeedbackCounts(detail.feedback)],
       ["상태", makeBadge(stateBadge.text, stateBadge.tone)],
+      ["진행", makeProgressSteps(detail.progress)],
+      ["세부", detail.progress.detail],
+      ...(detail.progress.feedback_left ? [["피드백 상한", detail.progress.feedback_left]] : []),
       ["세션", makeSessionFact(detail)],
       ["마지막 활동", `${describeLastActivity(detail)} ${describeLastActivityDetail(detail)}`.trim()],
       ["--here 세션 ID", detail.session_id || EMPTY_CELL],
@@ -1220,7 +1238,7 @@
       makeRow([
         { text: row.time, className: "history-time" },
         row.task,
-        row.version,
+        row.version_label,
         { badge: historyActionBadge(row.action) },
         { text: row.actor, className: `history-actor ${HISTORY_ACTOR_CLASSES[row.actor] || ""}`.trim() },
         row.content,

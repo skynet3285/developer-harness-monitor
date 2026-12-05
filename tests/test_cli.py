@@ -11,14 +11,12 @@ import support
 from developer_harness_monitor.cli import (
     describe_action,
     describe_current_action,
-    describe_feedback_counts,
-    describe_position,
-    describe_position_with_warning,
+    describe_progress_detail,
     display_width,
     format_clock,
 )
 
-PS_HEADERS = ["하네스", "사이클", "시작", "작업 시간", "상태", "세션", "위치", "에이전트", "마지막 활동", "지금 하는 일"]
+PS_HEADERS = ["하네스", "사이클", "시작", "작업 시간", "상태", "세부", "세션", "에이전트", "마지막 활동", "지금 하는 일"]
 STATUS_KEYS = {"generated_at", "source", "include_finished", "harnesses"}
 HARNESS_KEYS = {"path", "name", "title", "label", "error", "cycles"}
 CYCLE_KEYS = {
@@ -29,6 +27,7 @@ CYCLE_KEYS = {
     "version",
     "state",
     "feedback",
+    "progress",
     "is_finished",
     "started_at",
     "ended_at",
@@ -208,9 +207,9 @@ class PsTest(CliTestCase):
         positions = [header.index(column) for column in PS_HEADERS]
         self.assertEqual(positions, sorted(positions))
         cycle_line = self.find_line(lines, "coupon")
-        for expected in ("개발자 펭귄", "실행 · 구현 · v1", "작성 중", "execution-agent", "python3 -m unittest"):
+        for expected in ("개발자 펭귄", "실행", "구현 › 초안 › 작성 중", "execution-agent", "python3 -m unittest"):
             self.assertIn(expected, cycle_line)
-        self.assertNotIn("피드백", cycle_line)
+        self.assertNotIn("⚠", cycle_line)
         self.assertIn("2분 전", cycle_line)
         self.assertNotIn("멈춘 듯", cycle_line)
 
@@ -340,41 +339,19 @@ class DescribeActionTest(unittest.TestCase):
         self.assertEqual(describe_current_action({"current_action": None}), "-")
 
 
-def make_position(task="실행", stage="구현", round_number="1", version="v2", developer_feedback=1, human_feedback=0):
-    return {
-        "task": task,
-        "stage": stage,
-        "round": round_number,
-        "version": version,
-        "feedback": {"developer": developer_feedback, "human": human_feedback},
-    }
+def make_cycle_with_progress(detail="구현 › 1차 수정 › 작성 중", is_near_feedback_limit=False):
+    return {"progress": {"detail": detail, "is_near_feedback_limit": is_near_feedback_limit}}
 
 
-class DescribePositionTest(unittest.TestCase):
-    def test_first_round_shows_version_only(self):
-        self.assertEqual(describe_position(make_position()), "실행 · 구현 · v2")
+class DescribeProgressDetailTest(unittest.TestCase):
+    def test_detail_as_is_when_feedback_is_not_near_limit(self):
+        self.assertEqual(describe_progress_detail(make_cycle_with_progress()), "구현 › 1차 수정 › 작성 중")
 
-    def test_later_round_shows_round_before_version(self):
-        self.assertEqual(describe_position(make_position(task="설계", stage="-", round_number="2", version="v1")), "설계 · 2회차 v1")
-
-    def test_unknown_task_is_empty_cell(self):
-        self.assertEqual(describe_position(make_position(task="-", stage="-", round_number="-", version="-")), "-")
-
-    def test_feedback_counts(self):
-        self.assertEqual(describe_feedback_counts({"developer": 1, "human": 0}), "개발자 1/5 · 사람 0/5")
-        self.assertEqual(describe_feedback_counts(None), "-")
-
-    def test_warning_only_near_limit(self):
-        self.assertEqual(describe_position_with_warning(make_position(developer_feedback=3, human_feedback=3)), "실행 · 구현 · v2")
+    def test_warning_mark_near_feedback_limit(self):
         self.assertEqual(
-            describe_position_with_warning(make_position(developer_feedback=4, human_feedback=0)),
-            "실행 · 구현 · v2 · 피드백 개발자 4/5",
+            describe_progress_detail(make_cycle_with_progress(is_near_feedback_limit=True)),
+            "구현 › 1차 수정 › 작성 중 ⚠",
         )
-        self.assertEqual(
-            describe_position_with_warning(make_position(developer_feedback=5, human_feedback=4)),
-            "실행 · 구현 · v2 · 피드백 개발자 5/5 · 사람 4/5",
-        )
-
 
 class PsCurrentActionTest(CliTestCase):
     def test_current_action_and_last_activity_columns(self):
@@ -499,7 +476,7 @@ class ShowTest(CliTestCase):
         lines = completed.stdout.splitlines()
         self.assertEqual(lines[0], "개발자 펭귄")
         self.assertIn(str(self.harness), completed.stdout)
-        self.assertIn("작성 중", self.find_line(lines, "실행 · 구현 · v1"))
+        self.assertIn("실행", self.find_line(lines, "구현 › 초안 › 작성 중"))
         self.assertIn("완료", self.find_line(lines, "2026-12-03 01:42  2026-12-03 01:42"))
 
     def test_show_unknown_harness(self):
@@ -512,14 +489,16 @@ class ShowTest(CliTestCase):
         self.assert_succeeded(completed)
         output = completed.stdout
         lines = output.splitlines()
-        self.assertIn("쿠폰 정액 할인을 추가한다.", self.find_line(lines, "요구사항"))
+        self.assertIn("쿠폰 정액 할인을 추가한다.", self.find_line(lines, "요구사항:"))
         self.assertIn("workspace/shop-backend (브랜치 feature/coupon)", output)
         self.assertIn("설계 자동", self.find_line(lines, "검토 모드"))
         self.assertIn("결과 반자동", self.find_line(lines, "검토 모드"))
         self.assertIn("python3 -m unittest discover -s tests", self.find_line(lines, "검사 명령"))
-        self.assertEqual(self.find_line(lines, "위치:"), "위치: 실행 · 구현 · v1")
-        self.assertEqual(self.find_line(lines, "피드백:"), "피드백: 개발자 1/5 · 사람 0/5")
-        self.assertIn("작성 중", self.find_line(lines, "상태:"))
+        self.assertEqual(self.find_line(lines, "상태:"), "상태: 실행")
+        self.assertEqual(self.find_line(lines, "진행:"), "진행: 요구사항 정의 ✓ ─ 설계 ✓ ─ 실행 ● ─ 완료")
+        self.assertEqual(self.find_line(lines, "세부:"), "세부: 구현 › 초안 › 작성 중")
+        self.assertEqual(self.find_line(lines, "수정 한도:"), "수정 한도: 개발자 4번 남음")
+        self.assertIn("초안", self.find_line(lines, "12-03 01:47"))
         self.assertEqual(self.find_line(lines, "--here 세션 ID:"), "--here 세션 ID: session-42")
         self.assertIn("execution-agent (x1)", output)
         self.assertIn("Bash python3 -m unittest", output)
@@ -814,7 +793,7 @@ class HistoryTest(TimelineCliTestCase):
         penguin_a = self.split_blocks(self.run_ok("history"))[0]
         self.assertEqual(
             split_cells(penguin_a[1]),
-            ["시작", "끝", "걸린 시간", "작업 시간", "사이클", "상태", "위치", "세션", "지금 하는 일"],
+            ["시작", "끝", "걸린 시간", "작업 시간", "사이클", "상태", "세부", "세션", "지금 하는 일"],
         )
         date_lines = [line for line in penguin_a if re.fullmatch(r"\d{4}-\d{2}-\d{2}", line)]
         self.assertEqual(date_lines, ["2026-12-03", "2026-12-02", "2026-12-01", "2026-11-20", "2025-12-31"])
@@ -823,12 +802,12 @@ class HistoryTest(TimelineCliTestCase):
     def test_cycle_rows(self):
         penguin_a = self.split_blocks(self.run_ok("history"))[0]
         coupon = self.find_row(penguin_a, "coupon")
-        self.assertEqual((coupon[0], coupon[1], coupon[4], coupon[5], coupon[6]), ("2026-12-03 15:40", "-", "coupon", "작성 중", "설계 · v1"))
+        self.assertEqual((coupon[0], coupon[1], coupon[4], coupon[5], coupon[6]), ("2026-12-03 15:40", "-", "coupon", "설계", "초안 › 작성 중"))
         self.assertNotEqual(coupon[2], "-")
         self.assertEqual(coupon[-1], "brief.md")
         self.assertEqual(
             self.find_row(penguin_a, "done-a"),
-            ["2026-12-02 09:10", "2026-12-02 11:02", "1시간 52분", "0초", "done-a", "완료", "-", "-", "-"],
+            ["2026-12-02 09:10", "2026-12-02 11:02", "1시간 52분", "0초", "done-a", "완료", "변경 없음", "-", "-"],
         )
         self.assertEqual(
             self.find_row(penguin_a, "stopped-a")[:6],

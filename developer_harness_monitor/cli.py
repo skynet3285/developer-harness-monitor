@@ -16,7 +16,7 @@ import unicodedata
 from pathlib import Path
 from typing import List, Optional, Tuple
 
-from developer_harness_monitor import config, daemon, harness_files, snapshot, web
+from developer_harness_monitor import config, daemon, harness_files, progress, snapshot, web
 from developer_harness_monitor.data_source import (
     describe_source,
     find_running_daemon_port,
@@ -30,18 +30,16 @@ EXIT_USER_ERROR = 1
 
 DEFAULT_WATCH_INTERVAL_SECONDS = 2.0
 CLEAR_SCREEN = "\033[2J\033[H"
-FEEDBACK_LIMIT_PER_ROUND = 5
-FIRST_ROUND = "1"
-UNKNOWN_POSITION = snapshot.UNKNOWN_VALUE
+FEEDBACK_WARNING_MARK = "⚠"
 MAX_PORT = 65535
 
 COLUMN_GAP = "  "
 ELLIPSIS = "…"
 EMPTY_CELL = "-"
 IDLE_STATE = "쉬는 중"
-PS_HEADERS = ["하네스", "사이클", "시작", "작업 시간", "상태", "세션", "위치", "에이전트", "마지막 활동", "지금 하는 일"]
+PS_HEADERS = ["하네스", "사이클", "시작", "작업 시간", "상태", "세부", "세션", "에이전트", "마지막 활동", "지금 하는 일"]
 LIST_HEADERS = ["하네스", "경로", "진행 중인 사이클"]
-TIMELINE_HEADERS = ["시작", "끝", "걸린 시간", "작업 시간", "사이클", "상태", "위치", "세션", "지금 하는 일"]
+TIMELINE_HEADERS = ["시작", "끝", "걸린 시간", "작업 시간", "사이클", "상태", "세부", "세션", "지금 하는 일"]
 START_COLUMN_WIDTH = len("YYYY-MM-DD HH:MM")
 UNKNOWN_DATE_LINE = "시작 시각 없음"
 DETAIL_SEPARATOR = " · "
@@ -218,50 +216,12 @@ def describe_session(session: dict, now: datetime.datetime) -> str:
     return f"{state} (프로세스 {session['pid']}, {clock} 기록 기준)"
 
 
-def describe_position(cycle: dict) -> str:
-    """`실행 · 구현 · v2`. 회차는 되돌려 다시 하는 2회차부터 버전 앞에 붙인다(`설계 · 2회차 v1`)."""
-    task = cycle["task"]
-    if task == UNKNOWN_POSITION:
-        return EMPTY_CELL
-    parts = [task]
-    if cycle["stage"] != UNKNOWN_POSITION:
-        parts.append(cycle["stage"])
-    if cycle["round"] in (UNKNOWN_POSITION, FIRST_ROUND):
-        parts.append(cycle["version"])
-    else:
-        parts.append(f"{cycle['round']}회차 {cycle['version']}")
-    return DETAIL_SEPARATOR.join(parts)
-
-
-def describe_feedback_counts(feedback: Optional[dict]) -> str:
-    """`개발자 1/5 · 사람 0/5`. 피드백 기록이 없으면 `-`."""
-    if feedback is None:
-        return EMPTY_CELL
-    return (
-        f"개발자 {feedback['developer']}/{FEEDBACK_LIMIT_PER_ROUND}"
-        f"{DETAIL_SEPARATOR}사람 {feedback['human']}/{FEEDBACK_LIMIT_PER_ROUND}"
-    )
-
-
-def describe_feedback_warning(feedback: Optional[dict]) -> str:
-    """상한에 가까운(상한 - 1 이상) 쪽의 피드백 횟수. 없으면 빈 문자열."""
-    if feedback is None:
-        return ""
-    near_limit = [
-        f"{who} {feedback[key]}/{FEEDBACK_LIMIT_PER_ROUND}"
-        for who, key in (("개발자", "developer"), ("사람", "human"))
-        if feedback[key] >= FEEDBACK_LIMIT_PER_ROUND - 1
-    ]
-    return DETAIL_SEPARATOR.join(near_limit)
-
-
-def describe_position_with_warning(cycle: dict) -> str:
-    """목록의 위치 칸. 피드백이 상한에 가까우면 `· 피드백 개발자 4/5`를 덧붙인다."""
-    position = describe_position(cycle)
-    warning = describe_feedback_warning(cycle["feedback"])
-    if position == EMPTY_CELL or not warning:
-        return position
-    return f"{position}{DETAIL_SEPARATOR}피드백 {warning}"
+def describe_progress_detail(cycle: dict) -> str:
+    """세부 칸. 피드백이 한도에 가까우면 끝에 `⚠`를 붙인다."""
+    cycle_progress = cycle["progress"]
+    if cycle_progress["is_near_feedback_limit"]:
+        return f"{cycle_progress['detail']} {FEEDBACK_WARNING_MARK}"
+    return cycle_progress["detail"]
 
 
 def describe_running_agents(cycle: dict) -> str:
@@ -283,10 +243,10 @@ def format_duration(duration_seconds: Optional[int]) -> str:
 
 
 def describe_cycle_state(cycle: dict) -> str:
-    """상태 칸. 사이클을 읽지 못했으면 `오류: <이유>`, 아니면 사이클 상태."""
+    """상태 칸. 사이클을 읽지 못했으면 `오류: <이유>`, 아니면 요구사항 정의, 설계, 실행, 완료, 중지 중 하나."""
     if cycle["error"]:
         return f"오류: {cycle['error']}"
-    return cycle["state"]
+    return cycle["progress"]["phase"]
 
 
 def make_cycle_row(label: str, cycle: dict, now: datetime.datetime) -> List[str]:
@@ -296,8 +256,8 @@ def make_cycle_row(label: str, cycle: dict, now: datetime.datetime) -> List[str]
         format_moment(cycle["started_at"]),
         format_duration(cycle.get("work_seconds")),
         describe_cycle_state(cycle),
+        describe_progress_detail(cycle),
         cycle["session"]["state"],
-        describe_position_with_warning(cycle),
         describe_running_agents(cycle),
         describe_last_activity_time(cycle, now),
         describe_current_action(cycle),
@@ -345,11 +305,10 @@ def render_ps(config_dir: Path, include_finished: bool) -> str:
 # ---------- 하네스 기준 보기 ----------
 
 def make_timeline_row(cycle: dict) -> List[str]:
-    """`TIMELINE_HEADERS` 순서의 표 줄. 끝난 사이클은 위치, 세션, 지금 하는 일이 `-`다."""
+    """`TIMELINE_HEADERS` 순서의 표 줄. 끝난 사이클은 세션, 지금 하는 일이 `-`다."""
     if cycle["is_finished"]:
-        position = session = current_action = EMPTY_CELL
+        session = current_action = EMPTY_CELL
     else:
-        position = describe_position_with_warning(cycle)
         session = cycle["session"]["state"]
         current_action = describe_current_action(cycle)
     return [
@@ -359,7 +318,7 @@ def make_timeline_row(cycle: dict) -> List[str]:
         format_duration(cycle.get("work_seconds")),
         cycle["name"],
         describe_cycle_state(cycle),
-        position,
+        describe_progress_detail(cycle),
         session,
         current_action,
     ]
@@ -562,9 +521,11 @@ def print_cycle_detail(detail: dict, daemon_port: Optional[int]) -> None:
     print(f"끝: {format_moment(detail['ended_at'])}")
     print(f"걸린 시간: {format_duration(detail['duration_seconds'])}")
     print(f"작업 시간: {format_duration(detail.get('work_seconds'))}")
-    print(f"위치: {describe_position(detail)}")
-    print(f"피드백: {describe_feedback_counts(detail['feedback'])}")
-    print(f"상태: {detail['state']}")
+    print(f"상태: {detail['progress']['phase']}")
+    print(f"진행: {progress.describe_steps(detail['progress'])}")
+    print(f"세부: {describe_progress_detail(detail)}")
+    if detail["progress"]["feedback_left"]:
+        print(f"수정 한도: {detail['progress']['feedback_left']}")
     print(f"세션: {describe_session(detail['session'], now)}")
     print(f"마지막 활동: {describe_last_activity(detail, now)}")
     print(f"--here 세션 ID: {detail['session_id'] or EMPTY_CELL}")
@@ -580,7 +541,7 @@ def print_cycle_detail(detail: dict, daemon_port: Optional[int]) -> None:
         report_title = f"마지막 보고 ({last_report['agent'] or EMPTY_CELL} · {format_clock(last_report['time'], now)})"
         print_section(report_title, [last_report["report"]])
     history_rows = [HISTORY_HEADERS] + [
-        [row["time"], row["task"], row["version"], row["action"], row["actor"], row["content"]]
+        [row["time"], row["task"], row["version_label"], row["action"], row["actor"], row["content"]]
         for row in detail["history"]
     ]
     history_lines = format_table(history_rows, find_section_table_width()) if detail["history"] else []

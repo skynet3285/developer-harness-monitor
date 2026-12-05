@@ -10,7 +10,7 @@ import threading
 from pathlib import Path
 from typing import Callable, Dict, List, Optional, Tuple
 
-from developer_harness_monitor import harness_files, processes
+from developer_harness_monitor import harness_files, processes, progress
 
 UNKNOWN_VALUE = "-"
 DETAIL_HISTORY_COUNT = 10
@@ -257,6 +257,7 @@ def make_unreadable_cycle(cycle_path, error: str) -> dict:
         "version": UNKNOWN_VALUE,
         "state": UNKNOWN_VALUE,
         "feedback": None,
+        "progress": progress.make_unknown_progress(),
         "is_finished": False,
         "started_at": None,
         "ended_at": None,
@@ -309,6 +310,7 @@ def read_cycle(cycle_path, now: datetime.datetime, is_claude_running: Callable[[
         "version": position_value(position, harness_files.POSITION_VERSION),
         "state": state,
         "feedback": harness_files.parse_feedback_counts(position.get(harness_files.POSITION_FEEDBACK)),
+        "progress": progress.describe_progress(position, record["history"]),
         "is_finished": is_finished,
         **times,
         "work_seconds": measure_cycle_work_seconds(cycle_path, entries, is_finished, now, is_claude_running),
@@ -432,6 +434,11 @@ def build_registered_harness(
     return build_harness(harness_path, now, include_finished=True, label=label, is_claude_running=is_claude_running)
 
 
+def add_version_label(history_row: dict) -> dict:
+    """이력 줄에 `version_label`(`v2` → `1차 수정`)을 더한다. 버전이 없으면 `-`."""
+    return {**history_row, "version_label": progress.describe_version(history_row["version"]) or UNKNOWN_VALUE}
+
+
 def add_cycle_detail_fields(detail: dict, cycle_path) -> None:
     """사이클 값 `detail`에 `history`, `recent_actions`를 더한다. 읽지 못하면 빈 목록으로 두고 `error`가 비었으면 채운다."""
     detail["history"] = []
@@ -442,7 +449,7 @@ def add_cycle_detail_fields(detail: dict, cycle_path) -> None:
     except (OSError, ValueError) as error:
         detail["error"] = detail["error"] or describe_read_error(error)
         return
-    detail["history"] = history
+    detail["history"] = [add_version_label(row) for row in history]
     detail["recent_actions"] = [
         make_action(entry) for entry in harness_files.find_recent_tool_events(entries, DETAIL_RECENT_ACTION_COUNT)
     ]
