@@ -57,7 +57,7 @@ class LastActivityTest(SnapshotTestCase):
             },
         )
 
-    def test_detail_of_session_event(self):
+    def test_detail_of_notification_event(self):
         cycle = support.make_cycle(
             self.harness,
             "waiting",
@@ -104,9 +104,9 @@ class CycleValueTest(SnapshotTestCase):
         cycle = support.make_cycle(
             self.harness,
             "coupon",
-            position={"작업": "실행", "단계": "구현", "피드백": "개발자 1, 사람 0"},
+            position={"작업": "실행", "단계": "구현", "피드백": "1"},
             activity=[support.activity_entry(start_time, "agent_start", agent="execution-agent", agent_id="x1")],
-            session_id="session-1",
+            conversation_id="session-1",
             record_modified_at=start_time - timedelta(minutes=1),
         )
         value = self.build_cycle(cycle)
@@ -115,7 +115,7 @@ class CycleValueTest(SnapshotTestCase):
             (value["task"], value["stage"], value["round"], value["version"], value["state"]),
             ("실행", "구현", "1", "v1", "작성 중"),
         )
-        self.assertEqual(value["feedback"], {"developer": 1, "human": 0})
+        self.assertEqual(value["feedback"], 1)
         self.assertEqual(
             value["progress"],
             {
@@ -131,7 +131,7 @@ class CycleValueTest(SnapshotTestCase):
             value["running_agents"],
             [{"agent": "execution-agent", "agent_id": "x1", "since": start_time.isoformat(timespec="seconds")}],
         )
-        self.assertEqual(value["session_id"], "session-1")
+        self.assertEqual(value["conversation_id"], "session-1")
         self.assertEqual(value["options"]["브랜치"], "feature/coupon")
 
     def test_finished_cycle_has_no_running_agents(self):
@@ -145,7 +145,7 @@ class CycleValueTest(SnapshotTestCase):
         self.assertTrue(value["is_finished"])
         self.assertEqual(value["running_agents"], [])
 
-    def test_session_value(self):
+    def test_developer_value(self):
         turn_end_time = NOW - timedelta(seconds=20)
         cycle = support.make_cycle(
             self.harness,
@@ -155,13 +155,13 @@ class CycleValueTest(SnapshotTestCase):
                 support.activity_entry(turn_end_time, "turn_end", pid=CLAUDE_PID, session_id="f18f1e57"),
                 support.activity_entry(NOW, "notification", detail="auth_success", pid=CLAUDE_PID),
             ],
-            session_id="here-session",
+            conversation_id="here-conversation",
         )
         value = self.build_cycle(cycle)
         self.assertEqual(
-            value["session"],
+            value["developer"],
             {
-                "state": "사람 차례",
+                "state": "응답 기다리는 중",
                 "pid": CLAUDE_PID,
                 "time": turn_end_time.isoformat(timespec="seconds"),
                 "event": "turn_end",
@@ -169,44 +169,44 @@ class CycleValueTest(SnapshotTestCase):
                 "session_id": "f18f1e57",
             },
         )
-        self.assertEqual(value["session_id"], "here-session")
+        self.assertEqual(value["conversation_id"], "here-conversation")
 
-    def test_session_waiting_and_crashed(self):
+    def test_developer_waiting_and_disconnected(self):
         waiting = support.make_cycle(
             self.harness,
             "waiting",
             activity=[support.activity_entry(NOW, "notification", detail="idle_prompt", pid=CLAUDE_PID)],
         )
-        crashed = support.make_cycle(
-            self.harness, "crashed", activity=[support.activity_entry(NOW, "turn_start", pid=CLAUDE_PID + 1)]
+        disconnected = support.make_cycle(
+            self.harness, "disconnected", activity=[support.activity_entry(NOW, "turn_start", pid=CLAUDE_PID + 1)]
         )
-        waiting_session = self.build_cycle(waiting)["session"]
-        self.assertEqual((waiting_session["state"], waiting_session["detail"]), ("입력 대기", "idle_prompt"))
-        crashed_session = self.build_cycle(crashed)["session"]
-        self.assertEqual((crashed_session["state"], crashed_session["pid"]), ("비정상 종료", CLAUDE_PID + 1))
+        waiting_developer = self.build_cycle(waiting)["developer"]
+        self.assertEqual((waiting_developer["state"], waiting_developer["detail"]), ("입력 기다리는 중", "idle_prompt"))
+        disconnected_developer = self.build_cycle(disconnected)["developer"]
+        self.assertEqual((disconnected_developer["state"], disconnected_developer["pid"]), ("끊김", CLAUDE_PID + 1))
 
-    def test_finished_cycle_session_is_judged(self):
+    def test_finished_cycle_developer_is_judged(self):
         cycle = support.make_cycle(
             self.harness,
             "done",
             position={"상태": "완료"},
             activity=[support.activity_entry(NOW, "turn_end", pid=CLAUDE_PID)],
         )
-        self.assertEqual(self.build_cycle(cycle)["session"]["state"], "사람 차례")
+        self.assertEqual(self.build_cycle(cycle)["developer"]["state"], "응답 기다리는 중")
 
-    def test_session_without_record(self):
+    def test_developer_without_record(self):
         cycle = support.make_cycle(self.harness, "fresh")
         self.assertEqual(
-            self.build_cycle(cycle)["session"],
+            self.build_cycle(cycle)["developer"],
             {"state": "기록 없음", "pid": None, "time": None, "event": None, "detail": None, "session_id": None},
         )
 
-    def test_session_pid_is_kept_as_recorded(self):
+    def test_developer_pid_is_kept_as_recorded(self):
         cycle = support.make_cycle(
             self.harness, "odd-pid", activity=[support.activity_entry(NOW, "turn_start", pid="4242")]
         )
-        session = self.build_cycle(cycle)["session"]
-        self.assertEqual((session["state"], session["pid"]), ("알 수 없음", "4242"))
+        developer = self.build_cycle(cycle)["developer"]
+        self.assertEqual((developer["state"], developer["pid"]), ("알 수 없음", "4242"))
 
     def test_missing_position_values_are_dash(self):
         cycle = self.harness / "cycles" / "bare"
@@ -435,7 +435,7 @@ class TimelineFieldsTest(unittest.TestCase):
         for case_number, (started_day, history_times, expected) in enumerate(support.STARTED_AT_CASES):
             with self.subTest(started_day=started_day, history_times=history_times):
                 harness = support.make_harness(self.fixture.root, name="표", folder_name=f"case-{case_number}")
-                history = [(time, "-", "-", "시작", "사람", "-") for time in history_times]
+                history = [(time, "-", "-", "시작", "./cycle", "-") for time in history_times]
                 cycle = support.make_cycle(
                     harness, "case", options={"시작일": started_day}, history=history, record_modified_at=modified_at
                 )

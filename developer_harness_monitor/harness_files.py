@@ -2,8 +2,8 @@
 
 하네스 파일의 경로와 형식에 기대는 코드는 모두 이 모듈에 있다. 하네스의 형식이 바뀌면 이 모듈만 고친다.
 형식은 하네스의 `init`(harness.local.json), `cycle`(record.md, brief.md 읽기),
-`.claude/hooks/cycle-activity.py`(activity.log, session 쓰기)를 따른다. 세션 상태 판단(`find_session_state`)은
-하네스 `cycle`의 `session_state()`와 같은 규칙이다.
+`.claude/hooks/cycle-activity.py`(activity.log, session 쓰기)를 따른다. 개발자 상태 판단(`find_developer_state`)은
+하네스 `cycle`의 `developer_state()`와 같은 규칙이다.
 
 이 모듈의 함수는 파일을 읽기만 한다. 쓰거나 지우거나 만들지 않는다.
 """
@@ -21,7 +21,8 @@ RECORD_FILE = "record.md"
 ACTIVITY_FILE = "activity.log"
 # 훅(.claude/hooks/cycle-activity.py)의 ROTATED_LOG_COUNT와 같다. activity.log.1이 가장 새것이고 .3이 가장 오래된 것이다.
 ROTATED_ACTIVITY_COUNT = 3
-SESSION_FILE = "session"
+# `--here`로 사이클을 맡은 대화의 ID(Claude Code의 session_id)를 적은 파일
+CONVERSATION_ID_FILE = "session"
 BRIEF_FILE = "brief.md"
 
 FINISHED_STATES = ("완료", "중지")
@@ -54,22 +55,23 @@ EVENT_AGENT_START = "agent_start"
 EVENT_AGENT_STOP = "agent_stop"
 EVENT_REPORT = "report"
 
-# 세션 상태. 하네스 `cycle`이 출력하는 글과 같다.
-SESSION_WORKING = "일하는 중"
-SESSION_HUMAN_TURN = "사람 차례"
-SESSION_PERMISSION_WAIT = "권한 대기"
-SESSION_INPUT_WAIT = "입력 대기"
-SESSION_API_ERROR = "API 오류"
-SESSION_ENDED = "세션 끝남"
-SESSION_CRASHED = "비정상 종료"
-SESSION_UNKNOWN = "알 수 없음"
-SESSION_NO_RECORD = "기록 없음"
+# 개발자 상태. 하네스 `cycle`이 출력하는 글과 같다.
+DEVELOPER_WORKING = "일하는 중"
+DEVELOPER_WAITING_REPLY = "응답 기다리는 중"
+DEVELOPER_WAITING_PERMISSION = "권한 확인 기다리는 중"
+DEVELOPER_WAITING_INPUT = "입력 기다리는 중"
+DEVELOPER_API_ERROR = "API 오류"
+DEVELOPER_ENDED = "끝남"
+DEVELOPER_DISCONNECTED = "끊김"
+DEVELOPER_UNKNOWN = "알 수 없음"
+DEVELOPER_NO_RECORD = "기록 없음"
 
-# 사람을 기다린다는 뜻의 notification `detail`과 그 세션 상태. 그 밖의 알림(auth_success 등)은 세션 상태를 바꾸지 않는다.
+# 권한 확인이나 입력을 기다린다는 뜻의 notification `detail`과 그때의 개발자 상태.
+# 그 밖의 알림(auth_success 등)은 개발자 상태를 바꾸지 않는다.
 WAITING_NOTIFICATIONS = {
-    "permission_prompt": SESSION_PERMISSION_WAIT,
-    "idle_prompt": SESSION_INPUT_WAIT,
-    "elicitation_dialog": SESSION_INPUT_WAIT,
+    "permission_prompt": DEVELOPER_WAITING_PERMISSION,
+    "idle_prompt": DEVELOPER_WAITING_INPUT,
+    "elicitation_dialog": DEVELOPER_WAITING_INPUT,
 }
 
 HISTORY_FIELDS = ("time", "task", "version", "action", "actor", "content")
@@ -77,13 +79,13 @@ HISTORY_FIELDS = ("time", "task", "version", "action", "actor", "content")
 OPTIONS_SECTION = re.compile(r"^## 옵션\n(.*?)(?=^## |\Z)", re.M | re.S)
 # "- 대상 저장소: workspace/developer-harness-monitor"
 OPTION_LINE = re.compile(r"- ([^:]+):\s*(.*)")
-# "- 작업: 설계 / 단계: - / 회차: 1 / 버전: v1 / 피드백: 개발자 0, 사람 0 / 상태: 작성 중"
+# "- 작업: 설계 / 단계: - / 회차: 1 / 버전: v1 / 피드백: 0 / 상태: 작성 중"
 POSITION_LINE = re.compile(r"^## 현재 위치\n- (.+)", re.M)
 HISTORY_SECTION = re.compile(r"^## 이력\n(.*?)(?=^## |\Z)", re.M | re.S)
-# "개발자 2, 사람 1"
-FEEDBACK_COUNTS = re.compile(r"개발자 (\d+), 사람 (\d+)")
+# 피드백 칸의 수: "3"의 3. 두 쪽으로 나눠 센 형식 "개발자 2, 사람 1"에서는 2와 1이다.
+FEEDBACK_NUMBER = re.compile(r"\d+")
 REQUIREMENT_LINE = re.compile(r"## 요구사항\n+(.+)")
-# "| 12-03 01:42 | - | - | 시작 | 사람 | ./cycle start |"의 앞부분. 하네스 `cycle`의 HISTORY_TIME_PATTERN과 같다.
+# "| 12-03 01:42 | - | - | 시작 | ./cycle | ./cycle start |"의 앞부분. 하네스 `cycle`의 HISTORY_TIME_PATTERN과 같다.
 HISTORY_TIME_PATTERN = re.compile(r"^\| (\d{2})-(\d{2}) (\d{2}):(\d{2}) \|", re.M)
 # 이력 줄의 "시각" 칸: "12-03 01:42"
 HISTORY_TIME_CELL = re.compile(r"(\d{2})-(\d{2}) (\d{2}):(\d{2})")
@@ -231,12 +233,12 @@ def read_ended_at(history: List[Dict[str, str]], started_at: datetime.datetime) 
     return last_time
 
 
-def parse_feedback_counts(value: Optional[str]) -> Optional[Dict[str, int]]:
-    """"개발자 2, 사람 1" → `{"developer": 2, "human": 1}`. 형식이 다르면 None."""
-    match = FEEDBACK_COUNTS.match(value or "")
-    if not match:
+def parse_feedback_count(value: Optional[str]) -> Optional[int]:
+    """피드백 칸의 수. "3" → 3. 두 쪽으로 나눠 센 형식 "개발자 2, 사람 1"은 합친 3. 수가 없으면 None."""
+    numbers = FEEDBACK_NUMBER.findall(value or "")
+    if not numbers:
         return None
-    return {"developer": int(match.group(1)), "human": int(match.group(2))}
+    return sum(int(number) for number in numbers)
 
 
 def parse_activity_line(line: str) -> Optional[dict]:
@@ -378,38 +380,38 @@ def is_valid_pid(value) -> bool:
     return isinstance(value, int) and not isinstance(value, bool) and value > 0
 
 
-def is_meaningful_for_session(entry: dict) -> bool:
-    """세션 상태를 정하는 기록이면 True. 사람을 기다리는 알림이 아닌 notification은 건너뛴다."""
+def is_meaningful_for_developer_state(entry: dict) -> bool:
+    """개발자 상태를 정하는 기록이면 True. 권한 확인이나 입력을 기다리는 알림이 아닌 notification은 건너뛴다."""
     return entry.get("event") != EVENT_NOTIFICATION or entry.get("detail") in WAITING_NOTIFICATIONS
 
 
-def find_session_state(
+def find_developer_state(
     entries: List[dict], is_claude_running: Callable[[int], bool]
 ) -> Tuple[str, Optional[dict]]:
-    """activity.log의 마지막 기록으로 판단한 세션 상태(`SESSION_*`)와 그 기록. 기록이 없으면 (기록 없음, None).
+    """activity.log의 마지막 기록으로 판단한 개발자 상태(`DEVELOPER_*`)와 그 기록. 기록이 없으면 (기록 없음, None).
 
     `is_claude_running`은 pid를 받아 그 프로세스가 살아 있는 Claude Code인지 돌려준다.
     기록 사이의 시간으로는 판단하지 않는다. 모델이 생각하는 동안에는 몇 분씩 기록이 없을 수 있다.
     """
-    meaningful_entries = [entry for entry in entries if is_meaningful_for_session(entry)]
+    meaningful_entries = [entry for entry in entries if is_meaningful_for_developer_state(entry)]
     if not meaningful_entries:
-        return SESSION_NO_RECORD, None
+        return DEVELOPER_NO_RECORD, None
     last_entry = meaningful_entries[-1]
     event = last_entry.get("event")
     if event == EVENT_SESSION_END:
-        return SESSION_ENDED, last_entry
+        return DEVELOPER_ENDED, last_entry
     pid = last_entry.get("pid")
     if not is_valid_pid(pid):
-        return SESSION_UNKNOWN, last_entry
+        return DEVELOPER_UNKNOWN, last_entry
     if not is_claude_running(pid):
-        return SESSION_CRASHED, last_entry
+        return DEVELOPER_DISCONNECTED, last_entry
     if event == EVENT_TURN_END:
-        return SESSION_HUMAN_TURN, last_entry
+        return DEVELOPER_WAITING_REPLY, last_entry
     if event == EVENT_NOTIFICATION:
         return WAITING_NOTIFICATIONS[last_entry.get("detail")], last_entry
     if event == EVENT_TURN_ERROR:
-        return SESSION_API_ERROR, last_entry
-    return SESSION_WORKING, last_entry
+        return DEVELOPER_API_ERROR, last_entry
+    return DEVELOPER_WORKING, last_entry
 
 
 def is_agent_disconnected(
@@ -421,7 +423,7 @@ def is_agent_disconnected(
     """에이전트의 마지막 기록으로 보아 그 에이전트가 끊겼으면 True.
 
     끝난 사이클이거나, 그 기록 뒤(같은 시각 포함)에 같은 `session_id`의 `session_end`가 있거나, `pid`가 양의 정수가
-    아니거나, `pid`의 프로세스가 살아 있는 Claude Code가 아니면 끊긴 것이다. 세션 상태 판단(`find_session_state`)과
+    아니거나, `pid`의 프로세스가 살아 있는 Claude Code가 아니면 끊긴 것이다. 개발자 상태 판단(`find_developer_state`)과
     같은 규칙을 사이클의 마지막 기록 대신 에이전트의 마지막 기록에 적용한다. 끝난 사이클이면 `is_claude_running`을
     부르지 않는다.
     """
@@ -503,10 +505,10 @@ def measure_work_seconds(
     return sum_union_seconds(intervals)
 
 
-def read_session_id(cycle_path) -> Optional[str]:
-    """`--here`로 연결된 세션 ID. 파일이 없으면 None."""
+def read_conversation_id(cycle_path) -> Optional[str]:
+    """`--here`로 사이클을 맡은 대화의 ID. 파일이 없으면 None."""
     try:
-        return read_text(Path(cycle_path) / SESSION_FILE).strip() or None
+        return read_text(Path(cycle_path) / CONVERSATION_ID_FILE).strip() or None
     except FileNotFoundError:
         return None
 

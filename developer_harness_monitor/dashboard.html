@@ -26,9 +26,9 @@
     --idle-text: #8b95a1;
     --duration-dim-text: #b0b8c1;
     --row-hover-overlay: rgba(0, 0, 0, 0.04);
-    --crashed-background: #fff0f0;
+    --disconnected-background: #fff0f0;
     --waiting-background: #fff8e1;
-    --human-turn-background: #edf5ff;
+    --waiting-reply-background: #edf5ff;
     --error-background: #fff0f0;
     --badge-danger-background: #ffe3e3;
     --badge-danger-text: #c01b2a;
@@ -64,7 +64,7 @@
     --font-size-summary-value: 28px;
     --finished-box-height: 300px;
     --table-header-height: 46px;
-    --actor-human-text: var(--badge-orange-text);
+    --actor-command-text: var(--badge-orange-text);
     --actor-developer-text: var(--badge-info-text);
     --actor-design-agent-text: var(--badge-accent-text);
     --actor-execution-agent-text: var(--badge-teal-text);
@@ -90,9 +90,9 @@
     --idle-text: #858c97;
     --duration-dim-text: #5b6270;
     --row-hover-overlay: rgba(255, 255, 255, 0.06);
-    --crashed-background: #3a2024;
+    --disconnected-background: #3a2024;
     --waiting-background: #382f1a;
-    --human-turn-background: #1c2d44;
+    --waiting-reply-background: #1c2d44;
     --error-background: #3a2024;
     --badge-danger-background: #4a1d22;
     --badge-danger-text: #ff9ba3;
@@ -182,7 +182,7 @@
   th.col-duration, td.col-duration { text-align: right; white-space: nowrap; font-variant-numeric: tabular-nums; }
   td.last-activity { font-family: ui-monospace, "SFMono-Regular", monospace; font-size: var(--font-size-small); white-space: nowrap; font-variant-numeric: tabular-nums; }
   td.current-action { font-family: ui-monospace, "SFMono-Regular", monospace; font-size: var(--font-size-small); word-break: break-all; }
-  td.session, td.detail { white-space: nowrap; }
+  td.developer, td.detail { white-space: nowrap; }
   td.current-summary { overflow-wrap: anywhere; }
   tr.clickable-row { cursor: pointer; }
   tr.clickable-row:hover td { box-shadow: inset 0 0 0 999px var(--row-hover-overlay); }
@@ -197,7 +197,7 @@
     .duration-working { animation: none; background-image: none; color: inherit; -webkit-text-fill-color: currentColor; }
   }
   td.history-actor { white-space: nowrap; font-weight: 600; }
-  td.actor-human { color: var(--actor-human-text); }
+  td.actor-command { color: var(--actor-command-text); }
   td.actor-developer { color: var(--actor-developer-text); }
   td.actor-design-agent { color: var(--actor-design-agent-text); }
   td.actor-execution-agent { color: var(--actor-execution-agent-text); }
@@ -224,17 +224,17 @@
   .badge-teal { background: var(--badge-teal-background); color: var(--badge-teal-text); }
   .badge-orange { background: var(--badge-orange-background); color: var(--badge-orange-text); }
   .badge-pink { background: var(--badge-pink-background); color: var(--badge-pink-text); }
-  tr.session-crashed td { background: var(--crashed-background); }
-  tr.session-crashed td.session { font-weight: 600; }
-  tr.session-waiting td { background: var(--waiting-background); }
-  tr.session-human-turn td { background: var(--human-turn-background); }
+  tr.developer-disconnected td { background: var(--disconnected-background); }
+  tr.developer-disconnected td.developer { font-weight: 600; }
+  tr.developer-waiting td { background: var(--waiting-background); }
+  tr.developer-waiting-reply td { background: var(--waiting-reply-background); }
   tr.harness-error td { background: var(--error-background); }
   tr.idle td { color: var(--idle-text); }
   .legend { display: flex; flex-wrap: wrap; gap: var(--space-2); margin: 0 0 var(--space-3); }
   .legend .badge { color: var(--text); border: 1px solid var(--border); }
-  .legend .session-crashed { background: var(--crashed-background); }
-  .legend .session-waiting { background: var(--waiting-background); }
-  .legend .session-human-turn { background: var(--human-turn-background); }
+  .legend .developer-disconnected { background: var(--disconnected-background); }
+  .legend .developer-waiting { background: var(--waiting-background); }
+  .legend .developer-waiting-reply { background: var(--waiting-reply-background); }
   .legend .harness-error { background: var(--error-background); }
   .harness-path { font-weight: 400; font-size: var(--font-size-small); color: var(--muted); overflow-wrap: anywhere; }
   tr.date-row td {
@@ -299,7 +299,7 @@
   <div class="summary-item"><span class="summary-label">하네스</span><span id="summary-harnesses" class="summary-value">-</span></div>
   <div class="summary-item"><span class="summary-label">진행 중인 사이클</span><span id="summary-in-progress" class="summary-value">-</span></div>
   <div class="summary-item">
-    <span class="summary-label">주의가 필요한 세션</span><span id="summary-attention" class="summary-value">-</span>
+    <span class="summary-label">확인이 필요한 개발자</span><span id="summary-attention" class="summary-value">-</span>
     <span id="summary-attention-detail" class="summary-detail"></span>
   </div>
 </div>
@@ -321,13 +321,13 @@
       <label><input type="checkbox" id="include-finished"> 끝난 사이클 포함</label>
     </div>
     <p class="legend">
-      <span class="badge session-crashed">비정상 종료</span><span class="badge session-waiting">권한·입력 대기</span><span class="badge session-human-turn">사람 차례</span><span class="badge harness-error">하네스 오류</span>
+      <span class="badge developer-disconnected">끊김</span><span class="badge developer-waiting">권한 확인·입력 기다리는 중</span><span class="badge developer-waiting-reply">응답 기다리는 중</span><span class="badge harness-error">하네스 오류</span>
     </p>
     <div class="table-scroll">
     <table>
       <thead>
         <tr>
-          <th>하네스</th><th>사이클</th><th>시작</th><th class="col-duration">작업 시간</th><th>상태</th><th>세부</th><th>세션</th>
+          <th>하네스</th><th>사이클</th><th>시작</th><th class="col-duration">작업 시간</th><th>상태</th><th>세부</th><th>개발자</th>
           <th>에이전트</th><th>마지막 활동</th><th>지금 하는 일</th>
         </tr>
       </thead>
@@ -353,8 +353,8 @@
   const EMPTY_CELL = "-";
   const IDLE_STATE = "쉬는 중";
   const EVENT_LABELS = {
-    session_start: "세션 시작",
-    session_end: "세션 끝",
+    session_start: "Claude Code 시작",
+    session_end: "Claude Code 끝",
     turn_start: "턴 시작",
     turn_end: "턴 끝",
     turn_error: "API 오류",
@@ -368,25 +368,25 @@
     daemon: "데몬에서 받았어요",
     local: "데몬이 꺼져 있어서 하네스 파일을 직접 읽었어요",
   };
-  const SESSION_UNKNOWN = "알 수 없음";
+  const DEVELOPER_UNKNOWN = "알 수 없음";
   const UNKNOWN_DATE_TEXT = "시작 시각 없음";
   const NO_HARNESS_TEXT = "등록한 하네스가 없어요. developer-harness-monitor add <하네스 폴더>로 등록해 주세요.";
   const NONE_TEXT = "없어요";
-  // 진행 중인 사이클에서 사람이 봐야 하는 세션 상태와 그 줄의 강조 클래스
-  const SESSION_ROW_CLASSES = {
-    "비정상 종료": "session-crashed",
-    "권한 대기": "session-waiting",
-    "입력 대기": "session-waiting",
-    "사람 차례": "session-human-turn",
+  // 진행 중인 사이클에서 확인이 필요한 개발자 상태와 그 줄의 강조 클래스
+  const DEVELOPER_ROW_CLASSES = {
+    "끊김": "developer-disconnected",
+    "권한 확인 기다리는 중": "developer-waiting",
+    "입력 기다리는 중": "developer-waiting",
+    "응답 기다리는 중": "developer-waiting-reply",
   };
-  const SESSION_BADGE_TONES = {
-    "비정상 종료": "danger",
+  const DEVELOPER_BADGE_TONES = {
+    "끊김": "danger",
     "API 오류": "danger",
-    "권한 대기": "warning",
-    "입력 대기": "warning",
-    "사람 차례": "info",
+    "권한 확인 기다리는 중": "warning",
+    "입력 기다리는 중": "warning",
+    "응답 기다리는 중": "info",
     "일하는 중": "success",
-    "세션 끝남": "neutral",
+    "끝남": "neutral",
     "알 수 없음": "neutral",
     "기록 없음": "neutral",
   };
@@ -427,14 +427,14 @@
   const WORK_HEADER = "작업 시간";
   const DURATION_COLUMN_CLASS = "col-duration";
   const ATTENTION_KIND_LABELS = {
-    crashed: "비정상 종료",
-    waiting: "권한·입력 대기",
-    humanTurn: "사람 차례",
+    disconnected: "끊김",
+    waiting: "권한 확인·입력 기다리는 중",
+    waitingReply: "응답 기다리는 중",
   };
   const ATTENTION_KIND_BY_ROW_CLASS = {
-    "session-crashed": "crashed",
-    "session-waiting": "waiting",
-    "session-human-turn": "humanTurn",
+    "developer-disconnected": "disconnected",
+    "developer-waiting": "waiting",
+    "developer-waiting-reply": "waitingReply",
   };
   const VIEW_HARNESSES = "harnesses";
   const VIEW_CYCLES = "cycles";
@@ -450,12 +450,14 @@
   const INITIAL_FINISHED_CYCLE_COUNT = 10;
   const FINISHED_CYCLE_BATCH_COUNT = 10;
   const LOAD_MORE_DISTANCE_PX = 80;
-  // 사람이 표를 스크롤한 뒤 이 시간 동안은 3초 갱신이 표를 다시 그리지 않는다.
+  // 표를 직접 스크롤한 뒤 이 시간 동안은 3초 갱신이 표를 다시 그리지 않는다.
   const SCROLL_QUIET_MS = 1000;
-  const SESSION_WORKING = "일하는 중";
+  const DEVELOPER_WORKING = "일하는 중";
   const DURATION_WAVE_PERIOD_MS = 2400;
   const HISTORY_ACTOR_CLASSES = {
-    "사람": "actor-human",
+    "./cycle": "actor-command",
+    // 이력의 "누가"가 다른 형식으로 적힌 사이클의 값. ./cycle start와 stop이 이 값으로 남았다.
+    "사람": "actor-command",
     "개발자": "actor-developer",
     "설계 에이전트": "actor-design-agent",
     "실행 에이전트": "actor-execution-agent",
@@ -664,17 +666,17 @@
 
   // 근거 줄: "프로세스 996003 · 02:10:53". 알 수 없음이면 기록의 pid 값과 상관없이 "프로세스 ID 없음".
   // 기록이 없거나 읽지 못해 시각이 없으면 빈 글.
-  function describeSessionEvidence(session) {
-    if (!session.time) return "";
-    const clock = formatClock(session.time);
-    if (session.state === SESSION_UNKNOWN) return `프로세스 ID 없음 · ${clock}`;
-    return `프로세스 ${session.pid} · ${clock}`;
+  function describeDeveloperEvidence(developer) {
+    if (!developer.time) return "";
+    const clock = formatClock(developer.time);
+    if (developer.state === DEVELOPER_UNKNOWN) return `프로세스 ID 없음 · ${clock}`;
+    return `프로세스 ${developer.pid} · ${clock}`;
   }
 
-  function sessionRowClass(cycle) {
+  function developerRowClass(cycle) {
     if (cycle.error) return "cycle-error";
     if (cycle.is_finished) return "";
-    return SESSION_ROW_CLASSES[cycle.session.state] || "";
+    return DEVELOPER_ROW_CLASSES[cycle.developer.state] || "";
   }
 
   function makeBadge(text, tone) {
@@ -691,10 +693,10 @@
     return { text: phase, tone: PHASE_TONES[phase] || "neutral" };
   }
 
-  // 끝난 사이클의 세션은 사이클이 끝난 뒤에도 살아 있을 수 있어 상태와 상관없이 회색이다.
-  function sessionBadge(cycle) {
-    const tone = cycle.is_finished ? "neutral" : SESSION_BADGE_TONES[cycle.session.state] || "neutral";
-    return { text: cycle.session.state, tone };
+  // 끝난 사이클의 개발자는 사이클이 끝난 뒤에도 Claude Code가 열려 있을 수 있어 상태와 상관없이 회색이다.
+  function developerBadge(cycle) {
+    const tone = cycle.is_finished ? "neutral" : DEVELOPER_BADGE_TONES[cycle.developer.state] || "neutral";
+    return { text: cycle.developer.state, tone };
   }
 
   function historyActionBadge(actionText) {
@@ -715,15 +717,15 @@
     return { badge: cycleStateBadge(cycle), subtext: cycle.error || cycle.progress.detail };
   }
 
-  // 세션 칸: 배지 아래 작은 글로 근거.
-  function sessionCell(cycle) {
-    return { badge: sessionBadge(cycle), subtext: describeSessionEvidence(cycle.session), className: "session" };
+  // 개발자 칸: 배지 아래 작은 글로 근거.
+  function developerCell(cycle) {
+    return { badge: developerBadge(cycle), subtext: describeDeveloperEvidence(cycle.developer), className: "developer" };
   }
 
-  // 세션이 일하는 중인 진행 중 사이클의 걸린 시간과 작업 시간 글자는 회색이 흐르며 본래 색으로 바뀐다.
+  // 개발자가 일하는 중인 진행 중 사이클의 걸린 시간과 작업 시간 글자는 회색이 흐르며 본래 색으로 바뀐다.
   function makeSecondsCell(seconds, cycle) {
     const cell = { text: formatDuration(seconds), className: DURATION_COLUMN_CLASS };
-    const isWorking = !cycle.is_finished && cycle.session.state === SESSION_WORKING;
+    const isWorking = !cycle.is_finished && cycle.developer.state === DEVELOPER_WORKING;
     if (isWorking) cell.lineClassName = "duration-working";
     return cell;
   }
@@ -862,7 +864,7 @@
       workCell(cycle),
       cycleStateCell(cycle),
       describeProgressDetail(cycle),
-      sessionCell(cycle),
+      developerCell(cycle),
       describeRunningAgents(cycle),
       { text: describeLastActivity(cycle), title: describeLastActivityDetail(cycle), className: "last-activity" },
       describeCurrentAction(cycle),
@@ -891,7 +893,7 @@
   }
 
   function makeCycleTableRows(harness, cycle) {
-    const rowClass = sessionRowClass(cycle);
+    const rowClass = developerRowClass(cycle);
     const href = cycleLinkHref(harness, cycle);
     const rows = [makeRow(cycleTableCells(harness, cycle), rowClass, href)];
     if (cycle.last_report) {
@@ -957,7 +959,7 @@
       { text: cycle.name, href: cycleLinkHref(harness, cycle) },
       cycleStateCell(cycle),
       describeProgressDetail(cycle),
-      { badge: sessionBadge(cycle), className: "session" },
+      { badge: developerBadge(cycle), className: "developer" },
       describeRunningAgents(cycle),
       { text: describeLastActivity(cycle), title: describeLastActivityDetail(cycle), className: "last-activity" },
       describeCurrentActionSummary(cycle),
@@ -980,7 +982,7 @@
 
   function makeInProgressSection(harness, cycles) {
     const rows = cycles.flatMap((cycle) => {
-      const rowClass = sessionRowClass(cycle);
+      const rowClass = developerRowClass(cycle);
       const href = cycleLinkHref(harness, cycle);
       const cycleRows = [makeRow(inProgressCells(harness, cycle), rowClass, href)];
       if (cycle.last_report) {
@@ -988,7 +990,7 @@
       }
       return cycleRows;
     });
-    const headers = ["사이클", "상태", "세부", "세션", "에이전트", "마지막 활동", "지금 하는 일", "시작", DURATION_HEADER, WORK_HEADER];
+    const headers = ["사이클", "상태", "세부", "개발자", "에이전트", "마지막 활동", "지금 하는 일", "시작", DURATION_HEADER, WORK_HEADER];
     return [makeElement("h3", "진행 중"), makeTable(headers, rows)];
   }
 
@@ -1044,7 +1046,7 @@
     }
 
     scrollBox.addEventListener("scroll", () => {
-      // 다시 그린 뒤 스크롤 위치를 되돌릴 때도 scroll 이벤트가 오지만, 저장한 값과 같아 사람이 한 스크롤이 아니다.
+      // 다시 그린 뒤 스크롤 위치를 되돌릴 때도 scroll 이벤트가 오지만, 저장한 값과 같아 직접 한 스크롤이 아니다.
       if (scrollBox.scrollTop !== state.scrollTop) lastUserScrollAt = Date.now();
       state.scrollTop = scrollBox.scrollTop;
       loadMoreRowsIfNeeded();
@@ -1134,12 +1136,12 @@
 
   // ---------- 사이클 화면 (#/cycle?harness=<경로>&cycle=<이름>) ----------
 
-  // 세션 배지와 근거: [사람 차례] 프로세스 996003 · 02:10:53
-  function makeSessionFact(detail) {
+  // 개발자 배지와 근거: [응답 기다리는 중] 프로세스 996003 · 02:10:53
+  function makeDeveloperFact(detail) {
     const fact = document.createElement("span");
-    const badge = sessionBadge(detail);
+    const badge = developerBadge(detail);
     fact.appendChild(makeBadge(badge.text, badge.tone));
-    const evidence = describeSessionEvidence(detail.session);
+    const evidence = describeDeveloperEvidence(detail.developer);
     if (evidence) fact.append(` ${evidence}`);
     return fact;
   }
@@ -1207,9 +1209,9 @@
       ["진행", makeProgressSteps(detail.progress)],
       ["세부", detail.progress.detail],
       ...(detail.progress.feedback_left ? [["피드백 상한", detail.progress.feedback_left]] : []),
-      ["세션", makeSessionFact(detail)],
+      ["개발자", makeDeveloperFact(detail)],
       ["마지막 활동", `${describeLastActivity(detail)} ${describeLastActivityDetail(detail)}`.trim()],
-      ["--here 세션 ID", detail.session_id || EMPTY_CELL],
+      ["--here 대화 ID", detail.conversation_id || EMPTY_CELL],
     ];
     if (detail.error) facts.unshift(["오류", detail.error]);
     return makeCard("사이클 정보", makeFactList(facts));
@@ -1294,15 +1296,15 @@
   }
 
   // 요약 줄의 숫자. 끝난 사이클은 세지 않아 /api/status와 ?all=1 어느 응답으로 계산해도 같다.
-  // 주의가 필요한 세션은 줄 강조와 같은 기준(진행 중이고 오류가 없는 사이클의 SESSION_ROW_CLASSES 상태)이다.
+  // 확인이 필요한 개발자는 줄 강조와 같은 기준(진행 중이고 오류가 없는 사이클의 DEVELOPER_ROW_CLASSES 상태)이다.
   function summarizeStatus(status) {
-    const attentionByKind = { crashed: 0, waiting: 0, humanTurn: 0 };
+    const attentionByKind = { disconnected: 0, waiting: 0, waitingReply: 0 };
     let inProgressCount = 0;
     status.harnesses.forEach((harness) => {
       harness.cycles.forEach((cycle) => {
         if (cycle.is_finished) return;
         inProgressCount += 1;
-        const rowClass = cycle.error ? undefined : SESSION_ROW_CLASSES[cycle.session.state];
+        const rowClass = cycle.error ? undefined : DEVELOPER_ROW_CLASSES[cycle.developer.state];
         if (rowClass) attentionByKind[ATTENTION_KIND_BY_ROW_CLASS[rowClass]] += 1;
       });
     });
@@ -1310,7 +1312,7 @@
     return { harnessCount: status.harnesses.length, inProgressCount, attentionCount, attentionByKind };
   }
 
-  // 내역 글: "비정상 종료 1 · 권한·입력 대기 2 · 사람 차례 1". 0인 종류는 뺀다.
+  // 내역 글: "끊김 1 · 권한 확인·입력 기다리는 중 2 · 응답 기다리는 중 1". 0인 종류는 뺀다.
   function describeAttentionDetail(attentionByKind) {
     return Object.entries(ATTENTION_KIND_LABELS)
       .filter(([kind]) => attentionByKind[kind] > 0)

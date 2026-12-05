@@ -20,7 +20,7 @@ CONFIG_FILE = "config.json"
 
 
 class ConfigError(Exception):
-    """config.json을 읽을 수 없다. 메시지는 사람에게 보여 줄 한국어 설명이다."""
+    """config.json을 읽을 수 없다. 메시지는 화면에 보여 줄 한국어 설명이다."""
 
 
 def default_config() -> dict:

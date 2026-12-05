@@ -31,11 +31,11 @@ rotated_activity_cache_lock = threading.Lock()
 
 
 class NotFoundError(Exception):
-    """지정한 하네스나 사이클이 없다. 메시지는 사람에게 보여 줄 한국어 설명이다."""
+    """지정한 하네스나 사이클이 없다. 메시지는 화면에 보여 줄 한국어 설명이다."""
 
 
 class AmbiguousError(Exception):
-    """지정한 이름에 맞는 하네스가 둘 이상이다. 메시지는 사람에게 보여 줄 한국어 설명이다."""
+    """지정한 이름에 맞는 하네스가 둘 이상이다. 메시지는 화면에 보여 줄 한국어 설명이다."""
 
 
 def format_time(moment: datetime.datetime) -> str:
@@ -49,7 +49,7 @@ def make_title(name: Optional[str], harness_path) -> str:
 
 
 def make_labels(harness_paths: List[str], titles: List[str]) -> List[str]:
-    """하네스마다 사람이 구분할 수 있는 이름(`label`)을 만든다. `titles[i]`는 `harness_paths[i]`의 `title`이다.
+    """하네스마다 서로 구분되는 이름(`label`)을 만든다. `titles[i]`는 `harness_paths[i]`의 `title`이다.
 
     `title`이 하나뿐이면 `title`, 겹치면 `title (경로의 마지막 부분)`, 그것도 겹치면 `title (전체 경로)`다.
     """
@@ -133,12 +133,12 @@ def position_value(position: dict, key: str) -> str:
     return position.get(key) or UNKNOWN_VALUE
 
 
-def build_session(entries: List[dict], is_claude_running: Callable[[int], bool]) -> dict:
-    """사이클 값의 `session`: 세션 상태와, 판단에 쓴 기록의 `pid`, `time`, `event`, `detail`, `session_id`.
+def build_developer(entries: List[dict], is_claude_running: Callable[[int], bool]) -> dict:
+    """사이클 값의 `developer`: 개발자 상태와, 판단에 쓴 기록의 `pid`, `time`, `event`, `detail`, `session_id`.
 
     기록이 없으면 상태 말고는 모두 None이다. `pid`는 기록에 적힌 값이다(알 수 없음이면 None이거나 잘못된 값).
     """
-    state, judged_entry = harness_files.find_session_state(entries, is_claude_running)
+    state, judged_entry = harness_files.find_developer_state(entries, is_claude_running)
     judged_fields = judged_entry or {}
     return {
         "state": state,
@@ -270,7 +270,7 @@ def make_unreadable_cycle(cycle_path, error: str) -> dict:
         "last_report": None,
         "last_activity": None,
         "idle_seconds": None,
-        "session": {
+        "developer": {
             "state": UNKNOWN_VALUE,
             "pid": None,
             "time": None,
@@ -278,7 +278,7 @@ def make_unreadable_cycle(cycle_path, error: str) -> dict:
             "detail": None,
             "session_id": None,
         },
-        "session_id": None,
+        "conversation_id": None,
         "options": {},
     }
 
@@ -309,7 +309,7 @@ def read_cycle(cycle_path, now: datetime.datetime, is_claude_running: Callable[[
         "round": position_value(position, harness_files.POSITION_ROUND),
         "version": position_value(position, harness_files.POSITION_VERSION),
         "state": state,
-        "feedback": harness_files.parse_feedback_counts(position.get(harness_files.POSITION_FEEDBACK)),
+        "feedback": harness_files.parse_feedback_count(position.get(harness_files.POSITION_FEEDBACK)),
         "progress": progress.describe_progress(position, record["history"]),
         "is_finished": is_finished,
         **times,
@@ -321,8 +321,8 @@ def read_cycle(cycle_path, now: datetime.datetime, is_claude_running: Callable[[
         "last_report": make_last_report(entries),
         "last_activity": last_activity,
         "idle_seconds": idle_seconds,
-        "session": build_session(entries, is_claude_running),
-        "session_id": harness_files.read_session_id(cycle_path),
+        "developer": build_developer(entries, is_claude_running),
+        "conversation_id": harness_files.read_conversation_id(cycle_path),
         "options": record["options"],
     }
 
@@ -335,7 +335,7 @@ def build_cycle(
 ) -> dict:
     """사이클 하나의 값. 필드는 README.md의 "웹 대시보드와 API"에 있다.
 
-    세션 상태는 사이클 상태(완료, 중지)와 상관없이 판단한다. `is_claude_running`은 테스트에서 바꿔 끼우는 자리다.
+    개발자 상태는 사이클 상태(완료, 중지)와 상관없이 판단한다. `is_claude_running`은 테스트에서 바꿔 끼우는 자리다.
     사이클 파일을 읽지 못하면 예외 대신 `error`에 이유를 담은 값을 돌려준다.
     """
     try:

@@ -37,17 +37,17 @@ COLUMN_GAP = "  "
 ELLIPSIS = "…"
 EMPTY_CELL = "-"
 IDLE_STATE = "쉬는 중"
-PS_HEADERS = ["하네스", "사이클", "시작", "작업 시간", "상태", "세부", "세션", "에이전트", "마지막 활동", "지금 하는 일"]
+PS_HEADERS = ["하네스", "사이클", "시작", "작업 시간", "상태", "세부", "개발자", "에이전트", "마지막 활동", "지금 하는 일"]
 LIST_HEADERS = ["하네스", "경로", "진행 중인 사이클"]
-TIMELINE_HEADERS = ["시작", "끝", "걸린 시간", "작업 시간", "사이클", "상태", "세부", "세션", "지금 하는 일"]
+TIMELINE_HEADERS = ["시작", "끝", "걸린 시간", "작업 시간", "사이클", "상태", "세부", "개발자", "지금 하는 일"]
 START_COLUMN_WIDTH = len("YYYY-MM-DD HH:MM")
 UNKNOWN_DATE_LINE = "시작 시각 없음"
 DETAIL_SEPARATOR = " · "
 HISTORY_HEADERS = ["시각", "작업", "버전", "일", "누가", "내용"]
 SECTION_INDENT = "  "
 EVENT_LABELS = {
-    harness_files.EVENT_SESSION_START: "세션 시작",
-    harness_files.EVENT_SESSION_END: "세션 끝",
+    harness_files.EVENT_SESSION_START: "Claude Code 시작",
+    harness_files.EVENT_SESSION_END: "Claude Code 끝",
     harness_files.EVENT_TURN_START: "턴 시작",
     harness_files.EVENT_TURN_END: "턴 끝",
     harness_files.EVENT_TURN_ERROR: "API 오류",
@@ -61,7 +61,7 @@ NO_HARNESS_MESSAGE = "등록한 하네스가 없습니다. developer-harness-mon
 
 
 class UserInputError(Exception):
-    """사람이 준 입력으로는 명령을 할 수 없다. 메시지는 사람에게 보여 줄 한국어 설명이다."""
+    """명령에 준 입력으로는 명령을 할 수 없다. 메시지는 화면에 보여 줄 한국어 설명이다."""
 
 
 # ---------- 표 출력 ----------
@@ -202,18 +202,18 @@ def describe_recent_action(action: dict, now: datetime.datetime) -> str:
     return " ".join(part for part in parts if part)
 
 
-def describe_session(session: dict, now: datetime.datetime) -> str:
-    """`show`의 세션 줄. `일하는 중 (프로세스 996003, 02:10:53 기록 기준)`.
+def describe_developer(developer: dict, now: datetime.datetime) -> str:
+    """`show`의 개발자 줄. `일하는 중 (프로세스 996003, 02:10:53 기록 기준)`.
 
     알 수 없음이면 기록의 pid 값이 무엇이든 `프로세스 ID 없음`이다. 기록이 없거나 읽지 못했으면 상태만 쓴다.
     """
-    state = session["state"]
-    if session["time"] is None:
+    state = developer["state"]
+    if developer["time"] is None:
         return state
-    clock = format_clock(session["time"], now)
-    if state == harness_files.SESSION_UNKNOWN:
+    clock = format_clock(developer["time"], now)
+    if state == harness_files.DEVELOPER_UNKNOWN:
         return f"{state} ({clock} 기록 기준, 프로세스 ID 없음)"
-    return f"{state} (프로세스 {session['pid']}, {clock} 기록 기준)"
+    return f"{state} (프로세스 {developer['pid']}, {clock} 기록 기준)"
 
 
 def describe_progress_detail(cycle: dict) -> str:
@@ -257,7 +257,7 @@ def make_cycle_row(label: str, cycle: dict, now: datetime.datetime) -> List[str]
         format_duration(cycle.get("work_seconds")),
         describe_cycle_state(cycle),
         describe_progress_detail(cycle),
-        cycle["session"]["state"],
+        cycle["developer"]["state"],
         describe_running_agents(cycle),
         describe_last_activity_time(cycle, now),
         describe_current_action(cycle),
@@ -305,11 +305,11 @@ def render_ps(config_dir: Path, include_finished: bool) -> str:
 # ---------- 하네스 기준 보기 ----------
 
 def make_timeline_row(cycle: dict) -> List[str]:
-    """`TIMELINE_HEADERS` 순서의 표 줄. 끝난 사이클은 세션, 지금 하는 일이 `-`다."""
+    """`TIMELINE_HEADERS` 순서의 표 줄. 끝난 사이클은 개발자, 지금 하는 일이 `-`다."""
     if cycle["is_finished"]:
-        session = current_action = EMPTY_CELL
+        developer_state = current_action = EMPTY_CELL
     else:
-        session = cycle["session"]["state"]
+        developer_state = cycle["developer"]["state"]
         current_action = describe_current_action(cycle)
     return [
         format_moment(cycle["started_at"]),
@@ -319,7 +319,7 @@ def make_timeline_row(cycle: dict) -> List[str]:
         cycle["name"],
         describe_cycle_state(cycle),
         describe_progress_detail(cycle),
-        session,
+        developer_state,
         current_action,
     ]
 
@@ -526,9 +526,9 @@ def print_cycle_detail(detail: dict, daemon_port: Optional[int]) -> None:
     print(f"세부: {describe_progress_detail(detail)}")
     if detail["progress"]["feedback_left"]:
         print(f"피드백 상한: {detail['progress']['feedback_left']}")
-    print(f"세션: {describe_session(detail['session'], now)}")
+    print(f"개발자: {describe_developer(detail['developer'], now)}")
     print(f"마지막 활동: {describe_last_activity(detail, now)}")
-    print(f"--here 세션 ID: {detail['session_id'] or EMPTY_CELL}")
+    print(f"--here 대화 ID: {detail['conversation_id'] or EMPTY_CELL}")
     print_section("실행 중인 에이전트", [describe_running_agent(agent, now) for agent in detail["running_agents"]])
     print_section(
         "최근 행동",

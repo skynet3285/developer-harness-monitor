@@ -19,7 +19,7 @@ PHASE_STEPS = (PHASE_REQUIREMENT, PHASE_DESIGN, PHASE_EXECUTION, PHASE_DONE)
 
 UNKNOWN_VALUE = "-"
 SEGMENT_SEPARATOR = " › "
-# 설계 작업의 한 회차에 줄 수 있는 피드백. 개발자와 사람을 따로 센다. 실행 작업에는 상한이 없다.
+# 설계 작업의 한 회차에 줄 수 있는 피드백. 누가 준 피드백이든 함께 센다. 실행 작업에는 상한이 없다.
 FEEDBACK_LIMIT_PER_ROUND = 5
 
 # record.md "현재 위치"의 작업, 단계, 상태 값
@@ -44,16 +44,19 @@ WRAP_UP_ACTIONS = (ACTION_COMMIT, ACTION_PUSH, ACTION_PR)
 OUTCOME_ACTIONS_LAST_FIRST = (ACTION_PR, ACTION_PUSH, ACTION_COMMIT)
 OUTCOME_NO_CHANGE = "변경 없음"
 
-# 세부의 마지막 칸(지금 하는 일)
+# 세부의 마지막 칸(지금 하는 일). 상태 이름이 다른 형식("검토 대기", "사람 대기")으로 적힌 record.md도
+# 같은 뜻으로 읽는다.
 NOW_BY_STATE = {
     STATE_PREPARING: "준비 중",
     "작성 중": "작성 중",
+    "검토 중": "검토 중",
+    "응답 대기": "검토 기다리는 중",
     "검토 대기": "검토 중",
-    "사람 대기": "사람 검토 대기",
+    "사람 대기": "검토 기다리는 중",
 }
 NOW_COMMITTING = "커밋 중"
-NOW_WAITING_APPROVAL = "사람 승인 대기"
-NOW_WAITING_DECISION = "사람 결정 대기"
+NOW_WAITING_APPROVAL = "승인 기다리는 중"
+NOW_WAITING_DECISION = "결정 기다리는 중"
 NOW_STOPPED = "중지"
 
 # record.md의 버전: "v2", 또는 산출물 파일 이름처럼 회차를 붙인 "r1-v2"
@@ -74,7 +77,7 @@ def find_last_work_row(history: List[Dict[str, str]]) -> Optional[Dict[str, str]
 
 
 def is_backtrack_pending(last_row: Optional[Dict[str, str]]) -> bool:
-    """되돌림 보고서를 쓰고 사람의 결정을 기다리는 중이다."""
+    """되돌림 보고서를 쓰고 다음 진행의 결정을 기다리는 중이다."""
     return last_row is not None and last_row.get("action") == ACTION_BACKTRACK
 
 
@@ -88,10 +91,14 @@ def is_wrapping_up(task: str, last_row: Optional[Dict[str, str]]) -> bool:
 
 
 def find_reached_phase(position: Dict[str, str], last_row: Optional[Dict[str, str]]) -> str:
-    """진행 표시줄에서 사이클이 와 있는 칸. 완료와 중지는 따지지 않고 현재 위치만으로 정한다."""
+    """진행 표시줄에서 사이클이 와 있는 칸. 완료와 중지는 따지지 않고 현재 위치만으로 정한다.
+
+    작업을 시작하기 전이면 요구사항 정의다. 준비하다가 중지한 사이클도 여기서 멈춘 것으로 본다.
+    """
     task = position.get(harness_files.POSITION_TASK, UNKNOWN_VALUE)
     state = position.get(harness_files.POSITION_STATE, UNKNOWN_VALUE)
-    if state == STATE_PREPARING:
+    is_stopped_before_task = task == UNKNOWN_VALUE and state == STATE_STOPPED
+    if state == STATE_PREPARING or is_stopped_before_task:
         return PHASE_REQUIREMENT
     if task == TASK_DESIGN:
         # 설계 작업에서 되돌리면 요구사항 재검토다.
@@ -162,23 +169,16 @@ def describe_outcome(history: List[Dict[str, str]]) -> str:
     return OUTCOME_NO_CHANGE
 
 
-def describe_feedback_left(feedback: Optional[Dict[str, int]]) -> Optional[str]:
-    """`개발자 1번 남음`. 이 회차에 받은 피드백이 있는 쪽만 쓴다. 없으면 None."""
-    if feedback is None:
+def describe_feedback_left(feedback_count: Optional[int]) -> Optional[str]:
+    """`1번 남음`. 이 회차에 받은 피드백이 없으면 None."""
+    if not feedback_count:
         return None
-    parts = [
-        f"{who} {max(FEEDBACK_LIMIT_PER_ROUND - feedback[key], 0)}번 남음"
-        for who, key in (("개발자", "developer"), ("사람", "human"))
-        if feedback[key] > 0
-    ]
-    return " · ".join(parts) or None
+    return f"{max(FEEDBACK_LIMIT_PER_ROUND - feedback_count, 0)}번 남음"
 
 
-def is_near_feedback_limit(feedback: Optional[Dict[str, int]]) -> bool:
-    """어느 쪽이든 피드백이 피드백 상한까지 1번 이하로 남았다."""
-    if feedback is None:
-        return False
-    return any(feedback[key] >= FEEDBACK_LIMIT_PER_ROUND - 1 for key in ("developer", "human"))
+def is_near_feedback_limit(feedback_count: Optional[int]) -> bool:
+    """피드백이 피드백 상한까지 1번 이하로 남았다."""
+    return feedback_count is not None and feedback_count >= FEEDBACK_LIMIT_PER_ROUND - 1
 
 
 def make_unknown_progress() -> dict:
@@ -224,15 +224,15 @@ def describe_progress(position: Dict[str, str], history: List[Dict[str, str]]) -
     is_feedback_limited = (
         position.get(harness_files.POSITION_TASK) == TASK_DESIGN and not is_backtrack_pending(last_row)
     )
-    feedback = (
-        harness_files.parse_feedback_counts(position.get(harness_files.POSITION_FEEDBACK)) if is_feedback_limited else None
+    feedback_count = (
+        harness_files.parse_feedback_count(position.get(harness_files.POSITION_FEEDBACK)) if is_feedback_limited else None
     )
     return {
         "phase": reached_phase,
         "detail": SEGMENT_SEPARATOR.join(segments + [describe_now(position, last_row)]),
         "reached_phase": reached_phase,
-        "feedback_left": describe_feedback_left(feedback),
-        "is_near_feedback_limit": is_near_feedback_limit(feedback),
+        "feedback_left": describe_feedback_left(feedback_count),
+        "is_near_feedback_limit": is_near_feedback_limit(feedback_count),
     }
 
 

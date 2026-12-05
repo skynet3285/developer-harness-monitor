@@ -24,7 +24,7 @@ KEEP_CONFIG_REASON = "등록한 하네스, 설정, 로그. 지우려면 --purge"
 
 
 class UninstallError(Exception):
-    """지울 수 없는 위치다. 메시지는 사람에게 보여 줄 한국어 설명이다."""
+    """지울 수 없는 위치다. 메시지는 화면에 보여 줄 한국어 설명이다."""
 
 
 def check_location(location: Path, source_root: Path) -> None:

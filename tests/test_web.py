@@ -356,10 +356,13 @@ class DashboardFileTest(unittest.TestCase):
         self.assertNotIn("innerHTML", self.dashboard)
         self.assertIn("REFRESH_SECONDS = 3", self.dashboard)
 
-    def test_session_column_and_highlights(self):
-        self.assertIn("<th>세션</th>", self.dashboard)
-        for row_class in ("session-crashed", "session-waiting", "session-human-turn"):
+    def test_developer_column_and_highlights(self):
+        self.assertIn("<th>개발자</th>", self.dashboard)
+        for row_class in ("developer-disconnected", "developer-waiting", "developer-waiting-reply"):
             self.assertIn(f"tr.{row_class} td", self.dashboard)
+        for state in ("끊김", "권한 확인 기다리는 중", "입력 기다리는 중", "응답 기다리는 중", "끝남"):
+            self.assertIn(f'"{state}":', self.dashboard)
+        self.assertNotIn("세션", self.dashboard)
         self.assertNotIn("멈춘 듯", self.dashboard)
         self.assertNotIn("stalled", self.dashboard)
 
@@ -406,10 +409,10 @@ class DashboardFileTest(unittest.TestCase):
     def test_summary_bar(self):
         for text in ('id="summary"', 'id="summary-harnesses"', 'id="summary-in-progress"', 'id="summary-attention"',
                      'id="summary-attention-detail"', "summarizeStatus", "renderSummary", "하네스", "진행 중인 사이클",
-                     "주의가 필요한 세션"):
+                     "확인이 필요한 개발자"):
             self.assertIn(text, self.dashboard)
         summarize = re.search(r"function summarizeStatus\(status\) \{.*?\n  \}\n", self.dashboard, re.S).group(0)
-        self.assertIn("SESSION_ROW_CLASSES", summarize)
+        self.assertIn("DEVELOPER_ROW_CLASSES", summarize)
         self.assertIn("is_finished", summarize)
 
     def test_status_badges(self):
@@ -494,7 +497,7 @@ class DashboardFileTest(unittest.TestCase):
         in_progress = re.search(r"function inProgressCells\(.*?\n  \}\n", script, re.S).group(0)
         self.assertIn("describeCurrentActionSummary", in_progress)
         self.assertNotIn("subtext", in_progress)
-        self.assertNotIn("sessionCell", in_progress)
+        self.assertNotIn("developerCell", in_progress)
         summary = re.search(r"function describeCurrentActionSummary\(.*?\n  \}\n", script, re.S).group(0)
         self.assertIn("description", summary)
         self.assertNotIn("target", summary)
@@ -509,14 +512,14 @@ class DashboardFileTest(unittest.TestCase):
 
     def test_detail_column_does_not_wrap(self):
         self.assertIn('className: "detail"', self.script_text())
-        rule = re.search(r"td\.session,\s*td\.detail\s*\{([^}]*)\}", self.style_text())
+        rule = re.search(r"td\.developer,\s*td\.detail\s*\{([^}]*)\}", self.style_text())
         self.assertIsNotNone(rule)
         self.assertIn("white-space: nowrap", rule.group(1))
 
     def test_working_duration_flows_from_gray_to_text_color(self):
         script = self.script_text()
         style = self.style_text()
-        self.assertIn("SESSION_WORKING", script)
+        self.assertIn("DEVELOPER_WORKING", script)
         self.assertIn("syncDurationWave", script)
         self.assertIn("animationDelay", script)
         self.assertIn("@keyframes duration-flow", style)
@@ -542,11 +545,11 @@ class DashboardFileTest(unittest.TestCase):
 
     def test_history_actor_is_colored_text_without_wrapping(self):
         script = self.script_text()
-        for actor in ("사람", "개발자", "설계 에이전트", "실행 에이전트"):
+        for actor in ("./cycle", "개발자", "설계 에이전트", "실행 에이전트"):
             self.assertRegex(script, rf'"{actor}": "actor-[a-z-]+"')
         style = self.style_text()
         self.assertIn("white-space: nowrap", re.search(r"td\.history-actor\s*\{([^}]*)\}", style).group(1))
-        for name in ("human", "developer", "design-agent", "execution-agent"):
+        for name in ("command", "developer", "design-agent", "execution-agent"):
             self.assertIn(f"td.actor-{name}", style)
             self.assertIn(f"--actor-{name}-text", style)
 

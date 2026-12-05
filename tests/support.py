@@ -34,7 +34,7 @@ DEFAULT_POSITION = {
     "단계": "-",
     "회차": "1",
     "버전": "v1",
-    "피드백": "개발자 0, 사람 0",
+    "피드백": "0",
     "상태": "작성 중",
 }
 DEFAULT_OPTIONS = {
@@ -46,7 +46,7 @@ DEFAULT_OPTIONS = {
     "결과 검토": "반자동",
     "검사 명령": "python3 -m unittest discover -s tests",
 }
-DEFAULT_HISTORY = [("12-03 01:42", "-", "-", "시작", "사람", "./cycle start")]
+DEFAULT_HISTORY = [("12-03 01:42", "-", "-", "시작", "./cycle", "./cycle start")]
 
 
 def make_harness(root, name: Optional[str] = None, folder_name: str = "harness") -> Path:
@@ -126,7 +126,7 @@ def make_cycle(
     history=None,
     activity: Optional[list] = None,
     rotated_activity: Optional[Dict[int, list]] = None,
-    session_id: Optional[str] = None,
+    conversation_id: Optional[str] = None,
     requirement: Optional[str] = None,
     record_modified_at: Optional[datetime.datetime] = None,
 ) -> Path:
@@ -150,8 +150,8 @@ def make_cycle(
         write_activity_file(folder / "activity.log", activity)
     for number, rotated_lines in (rotated_activity or {}).items():
         write_activity_file(folder / f"activity.log.{number}", rotated_lines)
-    if session_id is not None:
-        (folder / "session").write_text(session_id + "\n", encoding="utf-8")
+    if conversation_id is not None:
+        (folder / "session").write_text(conversation_id + "\n", encoding="utf-8")
     if requirement is not None:
         (folder / "brief.md").write_text(
             f"# 브리프: {cycle_name}\n\n## 요구사항\n\n{requirement}\n\n## 옵션\n- 대상 저장소: workspace/shop-backend\n",
@@ -193,9 +193,9 @@ def make_timed_cycle(
     `ended_at`이 있으면 이력 마지막 줄을 그 시각으로 쓴다. 이력의 시각에는 연도가 없다.
     """
     options = {**DEFAULT_OPTIONS, "시작일": started_at.strftime("%Y-%m-%d")}
-    history = [(format_history_time(started_at), "-", "-", "시작", "사람", "./cycle start")]
+    history = [(format_history_time(started_at), "-", "-", "시작", "./cycle", "./cycle start")]
     if ended_at is not None:
-        history.append((format_history_time(ended_at), "-", "-", "중지" if state == "중지" else "완료", "사람", "끝"))
+        history.append((format_history_time(ended_at), "-", "-", "중지" if state == "중지" else "완료", "개발자", "끝"))
     return make_cycle(
         harness, cycle_name, position={**cycle_options.pop("position", {}), "상태": state}, options=options,
         history=history, **cycle_options,
@@ -235,7 +235,7 @@ class TimelineFixture:
         )
         make_timed_cycle(
             self.penguin_a, "done-a", datetime.datetime(2026, 12, 2, 9, 10), "완료", datetime.datetime(2026, 12, 2, 11, 2),
-            position={"피드백": "개발자 1, 사람 0"}, requirement="완료한 일",
+            position={"피드백": "1"}, requirement="완료한 일",
         )
         make_timed_cycle(
             self.penguin_a, "stopped-a", datetime.datetime(2026, 12, 1, 10, 0), "중지", datetime.datetime(2026, 12, 1, 10, 45),

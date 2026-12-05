@@ -3,7 +3,7 @@ import unittest
 from developer_harness_monitor.progress import describe_progress, describe_steps, describe_version
 
 
-def make_position(task="설계", stage="-", round_number="1", version="v1", feedback="개발자 0, 사람 0", state="작성 중"):
+def make_position(task="설계", stage="-", round_number="1", version="v1", feedback="0", state="작성 중"):
     return {"작업": task, "단계": stage, "회차": round_number, "버전": version, "피드백": feedback, "상태": state}
 
 
@@ -44,20 +44,25 @@ class RequirementPhaseTest(unittest.TestCase):
 
     def test_backtrack_from_design_waits_for_decision(self):
         history = make_history(("설계", "피드백"), ("설계", "되돌림"))
-        self.assertEqual(phase_and_detail(make_position(version="v6", state="사람 대기"), history), ("요구사항 정의", "사람 결정 대기"))
+        self.assertEqual(phase_and_detail(make_position(version="v6", state="응답 대기"), history), ("요구사항 정의", "결정 기다리는 중"))
 
 
 class DesignPhaseTest(unittest.TestCase):
     def test_draft_and_review(self):
         self.assertEqual(phase_and_detail(make_position()), ("설계", "초안 › 작성 중"))
-        self.assertEqual(phase_and_detail(make_position(state="검토 대기")), ("설계", "초안 › 검토 중"))
+        self.assertEqual(phase_and_detail(make_position(state="검토 중")), ("설계", "초안 › 검토 중"))
 
     def test_revision(self):
         self.assertEqual(phase_and_detail(make_position(version="v2")), ("설계", "1차 수정 › 작성 중"))
 
-    def test_later_round_waits_for_human(self):
-        position = make_position(round_number="2", version="v4", state="사람 대기")
-        self.assertEqual(phase_and_detail(position), ("설계", "2회차 › 3차 수정 › 사람 검토 대기"))
+    def test_later_round_waits_for_review(self):
+        position = make_position(round_number="2", version="v4", state="응답 대기")
+        self.assertEqual(phase_and_detail(position), ("설계", "2회차 › 3차 수정 › 검토 기다리는 중"))
+
+    def test_old_state_names_read_the_same(self):
+        """상태 이름이 다른 형식("검토 대기", "사람 대기")으로 적힌 record.md도 같은 세부를 보인다."""
+        self.assertEqual(phase_and_detail(make_position(state="검토 대기")), ("설계", "초안 › 검토 중"))
+        self.assertEqual(phase_and_detail(make_position(state="사람 대기")), ("설계", "초안 › 검토 기다리는 중"))
 
 
 class ExecutionPhaseTest(unittest.TestCase):
@@ -66,22 +71,22 @@ class ExecutionPhaseTest(unittest.TestCase):
         self.assertEqual(phase_and_detail(position, make_history(("설계", "승인"))), ("실행", "계획 › 작성 중"))
 
     def test_implementation(self):
-        position = make_position(task="실행", stage="구현", version="v3", state="검토 대기")
+        position = make_position(task="실행", stage="구현", version="v3", state="검토 중")
         self.assertEqual(phase_and_detail(position), ("실행", "구현 › 2차 수정 › 검토 중"))
 
     def test_backtrack_from_execution_waits_for_decision(self):
-        position = make_position(task="실행", stage="구현", version="v6", state="사람 대기")
+        position = make_position(task="실행", stage="구현", version="v6", state="응답 대기")
         history = make_history(("실행", "피드백"), ("실행", "되돌림"))
-        self.assertEqual(phase_and_detail(position, history), ("실행", "구현 › 사람 결정 대기"))
+        self.assertEqual(phase_and_detail(position, history), ("실행", "구현 › 결정 기다리는 중"))
 
     def test_wrap_up_commits_after_result_approval(self):
-        position = make_position(task="실행", stage="구현", version="v2", state="검토 대기")
+        position = make_position(task="실행", stage="구현", version="v2", state="검토 중")
         self.assertEqual(phase_and_detail(position, make_history(("실행", "승인"))), ("실행", "마무리 › 커밋 중"))
 
     def test_wrap_up_waits_for_push_approval(self):
-        position = make_position(task="실행", stage="구현", version="v2", state="사람 대기")
+        position = make_position(task="실행", stage="구현", version="v2", state="응답 대기")
         history = make_history(("실행", "승인"), ("실행", "커밋"))
-        self.assertEqual(phase_and_detail(position, history), ("실행", "마무리 › 사람 승인 대기"))
+        self.assertEqual(phase_and_detail(position, history), ("실행", "마무리 › 승인 기다리는 중"))
 
 
 class FinishedTest(unittest.TestCase):
@@ -100,35 +105,44 @@ class FinishedTest(unittest.TestCase):
 
 
 class FeedbackTest(unittest.TestCase):
-    def test_only_sides_with_feedback_are_shown(self):
-        progress = describe_progress(make_position(feedback="개발자 1, 사람 0"), [])
-        self.assertEqual(progress["feedback_left"], "개발자 4번 남음")
+    def test_feedback_left(self):
+        progress = describe_progress(make_position(feedback="1"), [])
+        self.assertEqual(progress["feedback_left"], "4번 남음")
         self.assertFalse(progress["is_near_feedback_limit"])
 
     def test_no_feedback_shows_nothing(self):
         self.assertIsNone(describe_progress(make_position(), [])["feedback_left"])
 
     def test_near_limit(self):
-        progress = describe_progress(make_position(feedback="개발자 2, 사람 4"), [])
-        self.assertEqual(progress["feedback_left"], "개발자 3번 남음 · 사람 1번 남음")
+        near = describe_progress(make_position(feedback="4"), [])
+        self.assertEqual(near["feedback_left"], "1번 남음")
+        self.assertTrue(near["is_near_feedback_limit"])
+        used_up = describe_progress(make_position(feedback="5"), [])
+        self.assertEqual(used_up["feedback_left"], "0번 남음")
+        self.assertTrue(used_up["is_near_feedback_limit"])
+
+    def test_split_feedback_is_added_up(self):
+        """피드백을 두 쪽으로 나눠 적은 형식("개발자 2, 사람 2")은 합친 수로 센다."""
+        progress = describe_progress(make_position(feedback="개발자 2, 사람 2"), [])
+        self.assertEqual(progress["feedback_left"], "1번 남음")
         self.assertTrue(progress["is_near_feedback_limit"])
 
     def test_no_warning_after_iteration_ends(self):
-        wrap_up = make_position(task="실행", stage="구현", feedback="개발자 5, 사람 0", state="사람 대기")
-        backtrack = make_position(version="v6", feedback="개발자 5, 사람 0", state="사람 대기")
+        wrap_up = make_position(task="실행", stage="구현", feedback="5", state="응답 대기")
+        backtrack = make_position(version="v6", feedback="5", state="응답 대기")
         for position, history in ((wrap_up, make_history(("실행", "커밋"))), (backtrack, make_history(("설계", "되돌림")))):
             progress = describe_progress(position, history)
             self.assertIsNone(progress["feedback_left"])
             self.assertFalse(progress["is_near_feedback_limit"])
 
     def test_execution_has_no_limit(self):
-        position = make_position(task="실행", stage="구현", version="v8", feedback="개발자 7, 사람 0")
+        position = make_position(task="실행", stage="구현", version="v8", feedback="7")
         progress = describe_progress(position, [])
         self.assertIsNone(progress["feedback_left"])
         self.assertFalse(progress["is_near_feedback_limit"])
 
     def test_finished_cycle_has_no_warning(self):
-        progress = describe_progress(make_position(feedback="개발자 5, 사람 0", state="완료"), [])
+        progress = describe_progress(make_position(feedback="5", state="완료"), [])
         self.assertIsNone(progress["feedback_left"])
         self.assertFalse(progress["is_near_feedback_limit"])
 
@@ -152,6 +166,13 @@ class DescribeStepsTest(unittest.TestCase):
     def test_stopped(self):
         progress = describe_progress(make_position(state="중지"), [])
         self.assertEqual(describe_steps(progress), "요구사항 정의 ✓ ─ 설계 ✕ ─ 실행 ─ 완료")
+
+    def test_stopped_while_preparing(self):
+        """작업을 시작하기 전에 중지한 사이클은 요구사항 정의에서 멈춘 것으로 보인다."""
+        position = make_position(task="-", round_number="-", version="-", state="중지")
+        progress = describe_progress(position, make_history(("-", "시작"), ("-", "중지")))
+        self.assertEqual((progress["phase"], progress["detail"]), ("중지", "중지"))
+        self.assertEqual(describe_steps(progress), "요구사항 정의 ✕ ─ 설계 ─ 실행 ─ 완료")
 
 
 if __name__ == "__main__":

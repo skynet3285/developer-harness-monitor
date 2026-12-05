@@ -32,7 +32,7 @@ EXIT_CANNOT_INSTALL = 1
 
 
 class InstallError(Exception):
-    """설치할 수 없다. 메시지는 사람에게 보여 줄 한국어 설명이다."""
+    """설치할 수 없다. 메시지는 화면에 보여 줄 한국어 설명이다."""
 
 
 def find_source_root() -> Path:

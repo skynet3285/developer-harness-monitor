@@ -81,9 +81,9 @@ class ReadRecordTest(HarnessFilesTestCase):
         cycle = support.make_cycle(
             harness,
             "coupon",
-            position={"작업": "실행", "단계": "구현", "피드백": "개발자 2, 사람 1", "상태": "검토 대기"},
+            position={"작업": "실행", "단계": "구현", "피드백": "3", "상태": "검토 중"},
             history=[
-                ("12-03 01:42", "-", "-", "시작", "사람", "./cycle start"),
+                ("12-03 01:42", "-", "-", "시작", "./cycle", "./cycle start"),
                 ("12-03 01:47", "설계", "v1", "작성", "설계 에이전트", "design/r1-v1.md"),
             ],
         )
@@ -92,11 +92,9 @@ class ReadRecordTest(HarnessFilesTestCase):
         self.assertEqual(record["options"]["검사 명령"], "python3 -m unittest discover -s tests")
         self.assertEqual(
             record["position"],
-            {"작업": "실행", "단계": "구현", "회차": "1", "버전": "v1", "피드백": "개발자 2, 사람 1", "상태": "검토 대기"},
+            {"작업": "실행", "단계": "구현", "회차": "1", "버전": "v1", "피드백": "3", "상태": "검토 중"},
         )
-        self.assertEqual(
-            harness_files.parse_feedback_counts(record["position"]["피드백"]), {"developer": 2, "human": 1}
-        )
+        self.assertEqual(harness_files.parse_feedback_count(record["position"]["피드백"]), 3)
         self.assertEqual(len(record["history"]), 2)
         self.assertEqual(
             record["history"][1],
@@ -135,9 +133,13 @@ class ReadRecordTest(HarnessFilesTestCase):
         (cycle / "record.md").write_text("# only-options\n\n## 옵션\n- 브랜치: main\n", encoding="utf-8")
         self.assertEqual(harness_files.read_record(cycle)["options"], {"브랜치": "main"})
 
-    def test_feedback_in_other_format_is_none(self):
-        self.assertIsNone(harness_files.parse_feedback_counts("두 번"))
-        self.assertIsNone(harness_files.parse_feedback_counts(None))
+    def test_split_feedback_is_added_up(self):
+        """피드백을 두 쪽으로 나눠 적은 형식은 합친 수다."""
+        self.assertEqual(harness_files.parse_feedback_count("개발자 2, 사람 1"), 3)
+
+    def test_feedback_without_number_is_none(self):
+        self.assertIsNone(harness_files.parse_feedback_count("두 번"))
+        self.assertIsNone(harness_files.parse_feedback_count(None))
 
     def test_record_modified_at(self):
         harness = support.make_harness(self.root, name="펭귄")
@@ -210,22 +212,22 @@ class ReadActivityBrokenBytesTest(HarnessFilesTestCase):
         with self.assertRaises(OSError):
             harness_files.read_activity(cycle)
 
-    def test_session_and_requirement_missing_file_disappearing_is_none(self):
+    def test_conversation_id_and_requirement_missing_file_disappearing_is_none(self):
         harness = support.make_harness(self.root, name="펭귄")
         cycle = support.make_cycle(harness, "coupon")
-        self.assertIsNone(harness_files.read_session_id(cycle))
+        self.assertIsNone(harness_files.read_conversation_id(cycle))
         self.assertIsNone(harness_files.read_requirement_line(cycle))
 
-    def test_session_file_that_is_a_folder_raises_os_error(self):
+    def test_conversation_id_file_that_is_a_folder_raises_os_error(self):
         harness = support.make_harness(self.root, name="펭귄")
         cycle = support.make_cycle(harness, "coupon")
         (cycle / "session").mkdir()
         with self.assertRaises(OSError):
-            harness_files.read_session_id(cycle)
+            harness_files.read_conversation_id(cycle)
 
 
 def make_record_text(history_times, options=None) -> str:
-    rows = [(time, "-", "-", "시작", "사람", "./cycle start") for time in history_times]
+    rows = [(time, "-", "-", "시작", "./cycle", "./cycle start") for time in history_times]
     return support.format_record("coupon", support.DEFAULT_POSITION, options or {}, rows)
 
 
@@ -252,7 +254,7 @@ class ReadEndedAtTest(unittest.TestCase):
 
     @staticmethod
     def history_rows(times):
-        return [{"time": time, "task": "-", "version": "-", "action": "시작", "actor": "사람", "content": "-"} for time in times]
+        return [{"time": time, "task": "-", "version": "-", "action": "시작", "actor": "./cycle", "content": "-"} for time in times]
 
     def test_last_row_time(self):
         history = self.history_rows(["12-30 23:00", "12-30 23:40"])
@@ -361,13 +363,13 @@ class LastToolCallAndReportTest(unittest.TestCase):
         self.assertIsNone(harness_files.find_last_report([]))
 
 
-class SessionAndRequirementTest(HarnessFilesTestCase):
-    def test_session_id(self):
+class ConversationIdAndRequirementTest(HarnessFilesTestCase):
+    def test_conversation_id(self):
         harness = support.make_harness(self.root, name="펭귄")
-        with_session = support.make_cycle(harness, "with-session", session_id="abc-123")
-        without_session = support.make_cycle(harness, "without-session")
-        self.assertEqual(harness_files.read_session_id(with_session), "abc-123")
-        self.assertIsNone(harness_files.read_session_id(without_session))
+        bound = support.make_cycle(harness, "bound", conversation_id="abc-123")
+        unbound = support.make_cycle(harness, "unbound")
+        self.assertEqual(harness_files.read_conversation_id(bound), "abc-123")
+        self.assertIsNone(harness_files.read_conversation_id(unbound))
 
     def test_requirement_line(self):
         harness = support.make_harness(self.root, name="펭귄")
@@ -383,8 +385,8 @@ class SessionAndRequirementTest(HarnessFilesTestCase):
         self.assertIsNone(harness_files.read_requirement_line(cycle))
 
 
-class SessionStateTest(support.MonitorTestCase):
-    """하네스 `cycle`의 `session_state()`와 같은 판단."""
+class DeveloperStateTest(support.MonitorTestCase):
+    """하네스 `cycle`의 `developer_state()`와 같은 판단."""
 
     def setUp(self):
         super().setUp()
@@ -398,7 +400,7 @@ class SessionStateTest(support.MonitorTestCase):
         return support.activity_entry(NOW, event, pid=pid, **fields)
 
     def find_state(self, entries):
-        return harness_files.find_session_state(entries, self.is_claude_running)
+        return harness_files.find_developer_state(entries, self.is_claude_running)
 
     def assert_state(self, entries, expected_state):
         state, last_entry = self.find_state(entries)
@@ -415,11 +417,15 @@ class SessionStateTest(support.MonitorTestCase):
             with self.subTest(event=event):
                 self.assert_state([self.entry(event, self.living_pid)], "일하는 중")
 
-    def test_human_turn(self):
-        self.assert_state([self.entry("turn_end", self.living_pid)], "사람 차례")
+    def test_waiting_reply_after_turn_end(self):
+        self.assert_state([self.entry("turn_end", self.living_pid)], "응답 기다리는 중")
 
     def test_waiting_notifications(self):
-        cases = [("permission_prompt", "권한 대기"), ("idle_prompt", "입력 대기"), ("elicitation_dialog", "입력 대기")]
+        cases = [
+            ("permission_prompt", "권한 확인 기다리는 중"),
+            ("idle_prompt", "입력 기다리는 중"),
+            ("elicitation_dialog", "입력 기다리는 중"),
+        ]
         for detail, expected_state in cases:
             with self.subTest(detail=detail):
                 self.assert_state([self.entry("notification", self.living_pid, detail=detail)], expected_state)
@@ -428,23 +434,23 @@ class SessionStateTest(support.MonitorTestCase):
         turn_end = self.entry("turn_end", self.living_pid)
         auth_notification = self.entry("notification", self.living_pid, detail="auth_success")
         state, last_entry = self.find_state([turn_end, auth_notification])
-        self.assertEqual(state, "사람 차례")
+        self.assertEqual(state, "응답 기다리는 중")
         self.assertIs(last_entry, turn_end)
 
     def test_api_error(self):
         self.assert_state([self.entry("turn_error", self.living_pid)], "API 오류")
 
-    def test_session_end_even_if_process_ended(self):
-        self.assert_state([self.entry("session_end", self.ended_pid)], "세션 끝남")
+    def test_ended_even_if_process_ended(self):
+        self.assert_state([self.entry("session_end", self.ended_pid)], "끝남")
 
-    def test_crashed_when_process_ended(self):
-        self.assert_state([self.entry("turn_start", self.ended_pid)], "비정상 종료")
+    def test_disconnected_when_process_ended(self):
+        self.assert_state([self.entry("turn_start", self.ended_pid)], "끊김")
 
     @unittest.skipUnless(Path("/proc/self/comm").exists(), "/proc이 없으면 프로세스 이름을 보지 않는다")
-    def test_crashed_when_living_process_is_not_claude(self):
+    def test_disconnected_when_living_process_is_not_claude(self):
         entries = [self.entry("turn_start", self.living_pid)]
-        state, _ = harness_files.find_session_state(entries, processes.is_claude_running)
-        self.assertEqual(state, "비정상 종료")
+        state, _ = harness_files.find_developer_state(entries, processes.is_claude_running)
+        self.assertEqual(state, "끊김")
 
     def test_unknown_without_valid_pid(self):
         null_pid_entry = self.entry("turn_start", None)
@@ -639,7 +645,7 @@ class MeasureWorkSecondsTest(unittest.TestCase):
         ]
         self.assertEqual(self.measure(entries), 7 * 60)
 
-    def test_session_end_of_other_session_is_ignored(self):
+    def test_session_end_of_other_conversation_is_ignored(self):
         entries = [
             self.agent_entry(0, "agent_start"),
             support.activity_entry(self.at(8), "session_end", pid=self.LIVING_PID, session_id="other"),
@@ -651,7 +657,7 @@ class MeasureWorkSecondsTest(unittest.TestCase):
         entries.append(support.activity_entry(self.at(4), "tool", agent_id="a1", agent="design-agent", tool="Read"))
         self.assertEqual(self.measure(entries), 4 * 60)
 
-    def test_dead_agent_session_is_judged_by_agent_entry_not_cycle_last_entry(self):
+    def test_disconnected_agent_is_judged_by_agent_entry_not_cycle_last_entry(self):
         entries = [
             self.agent_entry(0, "agent_start", pid=999),
             self.agent_entry(6, "tool", pid=999, tool="Read"),

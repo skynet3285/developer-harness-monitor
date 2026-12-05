@@ -16,7 +16,7 @@ from developer_harness_monitor.cli import (
     format_clock,
 )
 
-PS_HEADERS = ["하네스", "사이클", "시작", "작업 시간", "상태", "세부", "세션", "에이전트", "마지막 활동", "지금 하는 일"]
+PS_HEADERS = ["하네스", "사이클", "시작", "작업 시간", "상태", "세부", "개발자", "에이전트", "마지막 활동", "지금 하는 일"]
 STATUS_KEYS = {"generated_at", "source", "include_finished", "harnesses"}
 HARNESS_KEYS = {"path", "name", "title", "label", "error", "cycles"}
 CYCLE_KEYS = {
@@ -40,8 +40,8 @@ CYCLE_KEYS = {
     "last_report",
     "last_activity",
     "idle_seconds",
-    "session",
-    "session_id",
+    "developer",
+    "conversation_id",
     "options",
 }
 CYCLE_DETAIL_KEYS = CYCLE_KEYS | {"harness", "history", "recent_actions"}
@@ -84,7 +84,7 @@ class CliTestCase(support.MonitorTestCase):
             ),
         ]
         options = {
-            "position": {"작업": "실행", "단계": "구현", "피드백": "개발자 1, 사람 0"},
+            "position": {"작업": "실행", "단계": "구현", "피드백": "1"},
             "activity": activity,
             "record_modified_at": recent - timedelta(minutes=5),
         }
@@ -244,26 +244,26 @@ class PsTest(CliTestCase):
         self.assertIn("30분 전", quiet_line)
         self.assertNotIn("멈춘 듯", quiet_line)
 
-    def test_harness_only_rows_have_empty_session(self):
+    def test_harness_only_rows_have_empty_developer(self):
         lines = self.ps_lines()
-        session_column = display_width(lines[0][: lines[0].index("세션")])
+        developer_column = display_width(lines[0][: lines[0].index("개발자 ")])
         for title in ("개발자 곰", "fox"):
             with self.subTest(title=title):
-                session_cell = text_from_display_column(self.find_line(lines, title), session_column)
-                self.assertTrue(session_cell.startswith("- "), session_cell)
+                developer_cell = text_from_display_column(self.find_line(lines, title), developer_column)
+                self.assertTrue(developer_cell.startswith("- "), developer_cell)
 
 
-class PsSessionTest(CliTestCase):
-    def test_session_column(self):
+class PsDeveloperTest(CliTestCase):
+    def test_developer_column(self):
         claude_pid = self.spawn_sleeper("claude")
         ended_pid = self.find_ended_pid()
         recent = self.now - timedelta(minutes=1)
         last_entries = {
             "s-working": support.activity_entry(recent, "turn_start", pid=claude_pid),
-            "s-human": support.activity_entry(recent, "turn_end", pid=claude_pid),
+            "s-reply": support.activity_entry(recent, "turn_end", pid=claude_pid),
             "s-permission": support.activity_entry(recent, "notification", detail="permission_prompt", pid=claude_pid),
             "s-input": support.activity_entry(recent, "notification", detail="idle_prompt", pid=claude_pid),
-            "s-crashed": support.activity_entry(recent, "turn_start", pid=ended_pid),
+            "s-disconnected": support.activity_entry(recent, "turn_start", pid=ended_pid),
             "s-ended": support.activity_entry(recent, "session_end", detail="prompt_input_exit", pid=claude_pid),
             "s-unknown": support.activity_entry(recent, "tool", tool="Bash", target="ls"),
         }
@@ -273,23 +273,23 @@ class PsSessionTest(CliTestCase):
         self.add(self.harness)
 
         lines = self.ps_lines()
-        session_column = display_width(lines[0][: lines[0].index("세션")])
+        developer_column = display_width(lines[0][: lines[0].index("개발자 ")])
         expected_states = {
             "s-working": "일하는 중",
-            "s-human": "사람 차례",
-            "s-permission": "권한 대기",
-            "s-input": "입력 대기",
-            "s-crashed": "비정상 종료",
-            "s-ended": "세션 끝남",
+            "s-reply": "응답 기다리는 중",
+            "s-permission": "권한 확인 기다리는 중",
+            "s-input": "입력 기다리는 중",
+            "s-disconnected": "끊김",
+            "s-ended": "끝남",
             "s-unknown": "알 수 없음",
             "s-no-record": "기록 없음",
         }
         for cycle_name, expected_state in expected_states.items():
             with self.subTest(cycle=cycle_name):
-                session_cell = text_from_display_column(self.find_line(lines, cycle_name), session_column)
-                self.assertTrue(session_cell.startswith(expected_state + " "), session_cell)
+                developer_cell = text_from_display_column(self.find_line(lines, cycle_name), developer_column)
+                self.assertTrue(developer_cell.startswith(expected_state + " "), developer_cell)
 
-    def test_session_event_labels_are_in_show_not_in_ps_row(self):
+    def test_event_labels_are_in_show_not_in_ps_row(self):
         recent = self.now - timedelta(minutes=1)
         earlier = recent - timedelta(minutes=1)
         support.make_cycle(
@@ -460,10 +460,10 @@ class ShowTest(CliTestCase):
         super().setUp()
         self.make_working_cycle(
             "coupon",
-            session_id="session-42",
+            conversation_id="session-42",
             requirement="쿠폰 정액 할인을 추가한다.",
             history=[
-                ("12-03 01:42", "-", "-", "시작", "사람", "./cycle start"),
+                ("12-03 01:42", "-", "-", "시작", "./cycle", "./cycle start"),
                 ("12-03 01:47", "설계", "v1", "승인", "개발자", "design/approved.md"),
             ],
         )
@@ -500,7 +500,7 @@ class ShowTest(CliTestCase):
         # 실행 작업에는 피드백 상한이 없다.
         self.assertNotIn("피드백 상한:", output)
         self.assertIn("초안", self.find_line(lines, "12-03 01:47"))
-        self.assertEqual(self.find_line(lines, "--here 세션 ID:"), "--here 세션 ID: session-42")
+        self.assertEqual(self.find_line(lines, "--here 대화 ID:"), "--here 대화 ID: session-42")
         self.assertIn("execution-agent (x1)", output)
         self.assertIn("Bash python3 -m unittest", output)
         self.assertIn("design/approved.md", output)
@@ -536,26 +536,26 @@ class ShowTest(CliTestCase):
         silent_lines = silent.stdout.splitlines()
         self.assertEqual(silent_lines[silent_lines.index("마지막 보고") + 1], "  없음")
 
-    def test_show_session_line(self):
+    def test_show_developer_line(self):
         claude_pid = self.spawn_sleeper("claude")
         turn_end_time = self.now - timedelta(minutes=1)
         support.make_cycle(
-            self.harness, "human", activity=[support.activity_entry(turn_end_time, "turn_end", pid=claude_pid)]
+            self.harness, "waiting", activity=[support.activity_entry(turn_end_time, "turn_end", pid=claude_pid)]
         )
         support.make_cycle(self.harness, "fresh")
         clock = format_clock(turn_end_time.isoformat(timespec="seconds"), datetime.datetime.now())
 
-        human = self.run_cli("show", "펭귄", "human")
-        self.assert_succeeded(human)
+        waiting = self.run_cli("show", "펭귄", "waiting")
+        self.assert_succeeded(waiting)
         self.assertEqual(
-            self.find_line(human.stdout.splitlines(), "세션:"),
-            f"세션: 사람 차례 (프로세스 {claude_pid}, {clock} 기록 기준)",
+            self.find_line(waiting.stdout.splitlines(), "개발자:"),
+            f"개발자: 응답 기다리는 중 (프로세스 {claude_pid}, {clock} 기록 기준)",
         )
         fresh = self.run_cli("show", "펭귄", "fresh")
         self.assert_succeeded(fresh)
-        self.assertEqual(self.find_line(fresh.stdout.splitlines(), "세션:"), "세션: 기록 없음")
+        self.assertEqual(self.find_line(fresh.stdout.splitlines(), "개발자:"), "개발자: 기록 없음")
 
-    def test_unknown_session_shows_no_process_id_whatever_pid_is_recorded(self):
+    def test_unknown_developer_shows_no_process_id_whatever_pid_is_recorded(self):
         recorded_time = self.now - timedelta(minutes=1)
         clock = format_clock(recorded_time.isoformat(timespec="seconds"), datetime.datetime.now())
         recorded_pids = {"no-pid": None, "string-pid": "4242", "zero-pid": 0}
@@ -569,12 +569,12 @@ class ShowTest(CliTestCase):
                 completed = self.run_cli("show", "펭귄", cycle_name)
                 self.assert_succeeded(completed)
                 self.assertEqual(
-                    self.find_line(completed.stdout.splitlines(), "세션:"),
-                    f"세션: 알 수 없음 ({clock} 기록 기준, 프로세스 ID 없음)",
+                    self.find_line(completed.stdout.splitlines(), "개발자:"),
+                    f"개발자: 알 수 없음 ({clock} 기록 기준, 프로세스 ID 없음)",
                 )
                 detail = json.loads(self.run_cli("show", "펭귄", cycle_name, "--json").stdout)
-                self.assertEqual(detail["session"]["state"], "알 수 없음")
-                self.assertEqual(detail["session"]["pid"], recorded_pid)
+                self.assertEqual(detail["developer"]["state"], "알 수 없음")
+                self.assertEqual(detail["developer"]["pid"], recorded_pid)
 
     def test_show_unknown_cycle(self):
         completed = self.run_cli("show", "펭귄", "nothing")
@@ -702,7 +702,7 @@ class ConfigCommandTest(CliTestCase):
 
 class ReadOnlyTest(CliTestCase):
     def test_commands_do_not_change_harness_files(self):
-        self.make_working_cycle("coupon", session_id="session-1", requirement="쿠폰을 만든다.")
+        self.make_working_cycle("coupon", conversation_id="session-1", requirement="쿠폰을 만든다.")
         support.make_cycle(self.harness, "done", position={"상태": "완료"})
         before = support.collect_file_states(self.harnesses_root)
         commands = [
@@ -794,7 +794,7 @@ class HistoryTest(TimelineCliTestCase):
         penguin_a = self.split_blocks(self.run_ok("history"))[0]
         self.assertEqual(
             split_cells(penguin_a[1]),
-            ["시작", "끝", "걸린 시간", "작업 시간", "사이클", "상태", "세부", "세션", "지금 하는 일"],
+            ["시작", "끝", "걸린 시간", "작업 시간", "사이클", "상태", "세부", "개발자", "지금 하는 일"],
         )
         date_lines = [line for line in penguin_a if re.fullmatch(r"\d{4}-\d{2}-\d{2}", line)]
         self.assertEqual(date_lines, ["2026-12-03", "2026-12-02", "2026-12-01", "2026-11-20", "2025-12-31"])
