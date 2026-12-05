@@ -104,7 +104,7 @@ class CycleValueTest(SnapshotTestCase):
         cycle = support.make_cycle(
             self.harness,
             "coupon",
-            position={"작업": "실행", "단계": "구현", "피드백": "1"},
+            position={"작업": "실행", "작업 단계": "구현", "피드백": "1"},
             activity=[support.activity_entry(start_time, "agent_start", agent="execution-agent", agent_id="x1")],
             conversation_id="session-1",
             record_modified_at=start_time - timedelta(minutes=1),
@@ -159,7 +159,7 @@ class CycleValueTest(SnapshotTestCase):
         )
         value = self.build_cycle(cycle)
         self.assertEqual(
-            value["cycle_status"],
+            value["work_status"],
             {
                 "state": "응답 기다리는 중",
                 "pid": CLAUDE_PID,
@@ -180,9 +180,9 @@ class CycleValueTest(SnapshotTestCase):
         disconnected = support.make_cycle(
             self.harness, "disconnected", activity=[support.activity_entry(NOW, "turn_start", pid=CLAUDE_PID + 1)]
         )
-        waiting_cycle = self.build_cycle(waiting)["cycle_status"]
+        waiting_cycle = self.build_cycle(waiting)["work_status"]
         self.assertEqual((waiting_cycle["state"], waiting_cycle["detail"]), ("입력 기다리는 중", "idle_prompt"))
-        disconnected_cycle = self.build_cycle(disconnected)["cycle_status"]
+        disconnected_cycle = self.build_cycle(disconnected)["work_status"]
         self.assertEqual((disconnected_cycle["state"], disconnected_cycle["pid"]), ("끊김", CLAUDE_PID + 1))
 
     def test_finished_cycle_status_is_judged(self):
@@ -192,12 +192,12 @@ class CycleValueTest(SnapshotTestCase):
             position={"진행": "완료"},
             activity=[support.activity_entry(NOW, "turn_end", pid=CLAUDE_PID)],
         )
-        self.assertEqual(self.build_cycle(cycle)["cycle_status"]["state"], "응답 기다리는 중")
+        self.assertEqual(self.build_cycle(cycle)["work_status"]["state"], "응답 기다리는 중")
 
     def test_cycle_status_without_record(self):
         cycle = support.make_cycle(self.harness, "fresh")
         self.assertEqual(
-            self.build_cycle(cycle)["cycle_status"],
+            self.build_cycle(cycle)["work_status"],
             {"state": "기록 없음", "pid": None, "time": None, "event": None, "detail": None, "session_id": None},
         )
 
@@ -205,7 +205,7 @@ class CycleValueTest(SnapshotTestCase):
         cycle = support.make_cycle(
             self.harness, "odd-pid", activity=[support.activity_entry(NOW, "turn_start", pid="4242")]
         )
-        status = self.build_cycle(cycle)["cycle_status"]
+        status = self.build_cycle(cycle)["work_status"]
         self.assertEqual((status["state"], status["pid"]), ("알 수 없음", "4242"))
 
     def test_missing_position_values_are_dash(self):

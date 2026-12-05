@@ -31,7 +31,7 @@ EVENTS_WITHOUT_DETAIL = ("tool", "blocked")
 
 DEFAULT_POSITION = {
     "작업": "설계",
-    "단계": "-",
+    "작업 단계": "-",
     "회차": "1",
     "버전": "v1",
     "피드백": "0",

@@ -37,9 +37,9 @@ COLUMN_GAP = "  "
 ELLIPSIS = "…"
 EMPTY_CELL = "-"
 IDLE_STATE = "쉬는 중"
-PS_HEADERS = ["하네스", "사이클", "시작", "작업 시간", "작업 상태", "세부", "사이클 상태", "에이전트", "마지막 활동", "지금 하는 일"]
+PS_HEADERS = ["하네스", "사이클", "시작", "작업 시간", "사이클 단계", "세부", "작업 상태", "에이전트", "마지막 활동", "지금 하는 일"]
 LIST_HEADERS = ["하네스", "경로", "진행 중인 사이클"]
-TIMELINE_HEADERS = ["시작", "끝", "걸린 시간", "작업 시간", "사이클", "작업 상태", "세부", "사이클 상태", "지금 하는 일"]
+TIMELINE_HEADERS = ["시작", "끝", "걸린 시간", "작업 시간", "사이클", "사이클 단계", "세부", "작업 상태", "지금 하는 일"]
 START_COLUMN_WIDTH = len("YYYY-MM-DD HH:MM")
 UNKNOWN_DATE_LINE = "시작 시각 없음"
 DETAIL_SEPARATOR = " · "
@@ -202,15 +202,15 @@ def describe_recent_action(action: dict, now: datetime.datetime) -> str:
 
 
 def describe_cycle_status(status: dict, now: datetime.datetime) -> str:
-    """`show`의 사이클 상태 줄. `일하는 중 (프로세스 996003, 02:10:53 기록 기준)`.
+    """`show`의 작업 상태 줄. `일하는 중 (프로세스 996003, 02:10:53 기록 기준)`.
 
-    알 수 없음이면 기록의 pid 값이 무엇이든 `프로세스 ID 없음`이다. 기록이 없거나 읽지 못했으면 사이클 상태만 쓴다.
+    알 수 없음이면 기록의 pid 값이 무엇이든 `프로세스 ID 없음`이다. 기록이 없거나 읽지 못했으면 작업 상태만 쓴다.
     """
     state = status["state"]
     if status["time"] is None:
         return state
     clock = format_clock(status["time"], now)
-    if state == harness_files.CYCLE_STATUS_UNKNOWN:
+    if state == harness_files.WORK_STATUS_UNKNOWN:
         return f"{state} ({clock} 기록 기준, 프로세스 ID 없음)"
     return f"{state} (프로세스 {status['pid']}, {clock} 기록 기준)"
 
@@ -242,7 +242,7 @@ def format_duration(duration_seconds: Optional[int]) -> str:
 
 
 def describe_phase(cycle: dict) -> str:
-    """작업 상태 칸. 사이클을 읽지 못했으면 `오류: <이유>`, 아니면 요구사항 정의, 설계, 실행, 완료, 중지 중 하나."""
+    """사이클 단계 칸. 사이클을 읽지 못했으면 `오류: <이유>`, 아니면 요구사항 정의, 설계, 실행, 완료, 중지 중 하나."""
     if cycle["error"]:
         return f"오류: {cycle['error']}"
     return cycle["progress"]["phase"]
@@ -256,7 +256,7 @@ def make_cycle_row(label: str, cycle: dict, now: datetime.datetime) -> List[str]
         format_duration(cycle.get("work_seconds")),
         describe_phase(cycle),
         describe_progress_detail(cycle),
-        cycle["cycle_status"]["state"],
+        cycle["work_status"]["state"],
         describe_running_agents(cycle),
         describe_last_activity_time(cycle, now),
         describe_current_action(cycle),
@@ -266,7 +266,7 @@ def make_cycle_row(label: str, cycle: dict, now: datetime.datetime) -> List[str]
 def make_harness_only_row(label: str, state_text: str) -> List[str]:
     row = [EMPTY_CELL] * len(PS_HEADERS)
     row[0] = label
-    row[PS_HEADERS.index("작업 상태")] = state_text
+    row[PS_HEADERS.index("사이클 단계")] = state_text
     return row
 
 
@@ -304,11 +304,11 @@ def render_ps(config_dir: Path, include_finished: bool) -> str:
 # ---------- 하네스 기준 보기 ----------
 
 def make_timeline_row(cycle: dict) -> List[str]:
-    """`TIMELINE_HEADERS` 순서의 표 줄. 끝난 사이클은 사이클 상태, 지금 하는 일이 `-`다."""
+    """`TIMELINE_HEADERS` 순서의 표 줄. 끝난 사이클은 작업 상태, 지금 하는 일이 `-`다."""
     if cycle["is_finished"]:
-        cycle_status = current_action = EMPTY_CELL
+        work_status = current_action = EMPTY_CELL
     else:
-        cycle_status = cycle["cycle_status"]["state"]
+        work_status = cycle["work_status"]["state"]
         current_action = describe_current_action(cycle)
     return [
         format_moment(cycle["started_at"]),
@@ -318,7 +318,7 @@ def make_timeline_row(cycle: dict) -> List[str]:
         cycle["name"],
         describe_phase(cycle),
         describe_progress_detail(cycle),
-        cycle_status,
+        work_status,
         current_action,
     ]
 
@@ -520,11 +520,11 @@ def print_cycle_detail(detail: dict, daemon_port: Optional[int]) -> None:
     print(f"끝: {format_moment(detail['ended_at'])}")
     print(f"걸린 시간: {format_duration(detail['duration_seconds'])}")
     print(f"작업 시간: {format_duration(detail.get('work_seconds'))}")
-    print(f"작업 상태: {progress.describe_steps(detail['progress'])}")
+    print(f"사이클 단계: {progress.describe_steps(detail['progress'])}")
     print(f"세부: {describe_progress_detail(detail)}")
     if detail["progress"]["feedback_left"]:
         print(f"피드백 상한: {detail['progress']['feedback_left']}")
-    print(f"사이클 상태: {describe_cycle_status(detail['cycle_status'], now)}")
+    print(f"작업 상태: {describe_cycle_status(detail['work_status'], now)}")
     print(f"마지막 활동: {describe_last_activity(detail, now)}")
     print(f"--here 대화 ID: {detail['conversation_id'] or EMPTY_CELL}")
     print_section("실행 중인 에이전트", [describe_running_agent(agent, now) for agent in detail["running_agents"]])
@@ -643,7 +643,7 @@ def run_web_command(args, config_dir: Path) -> int:
 
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
-        prog="developer-harness-monitor", description="여러 개발자 하네스의 작업 사이클 상태를 보여 준다."
+        prog="developer-harness-monitor", description="여러 개발자 하네스의 작업 사이클을 보여 준다."
     )
     parser.add_argument(
         "--config-dir", help="설정 폴더. 없으면 환경 변수 DEVELOPER_HARNESS_MONITOR_HOME, 그것도 없으면 ~/.developer-harness-monitor"

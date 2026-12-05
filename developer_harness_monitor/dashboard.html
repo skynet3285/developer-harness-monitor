@@ -182,7 +182,7 @@
   th.col-duration, td.col-duration { text-align: right; white-space: nowrap; font-variant-numeric: tabular-nums; }
   td.last-activity { font-family: ui-monospace, "SFMono-Regular", monospace; font-size: var(--font-size-small); white-space: nowrap; font-variant-numeric: tabular-nums; }
   td.current-action { font-family: ui-monospace, "SFMono-Regular", monospace; font-size: var(--font-size-small); word-break: break-all; }
-  td.cycle-status, td.detail { white-space: nowrap; }
+  td.work-status, td.detail { white-space: nowrap; }
   td.current-summary { overflow-wrap: anywhere; }
   tr.clickable-row { cursor: pointer; }
   tr.clickable-row:hover td { box-shadow: inset 0 0 0 999px var(--row-hover-overlay); }
@@ -224,17 +224,17 @@
   .badge-teal { background: var(--badge-teal-background); color: var(--badge-teal-text); }
   .badge-orange { background: var(--badge-orange-background); color: var(--badge-orange-text); }
   .badge-pink { background: var(--badge-pink-background); color: var(--badge-pink-text); }
-  tr.cycle-status-disconnected td { background: var(--disconnected-background); }
-  tr.cycle-status-disconnected td.cycle-status { font-weight: 600; }
-  tr.cycle-status-waiting td { background: var(--waiting-background); }
-  tr.cycle-status-waiting-reply td { background: var(--waiting-reply-background); }
+  tr.work-status-disconnected td { background: var(--disconnected-background); }
+  tr.work-status-disconnected td.work-status { font-weight: 600; }
+  tr.work-status-waiting td { background: var(--waiting-background); }
+  tr.work-status-waiting-reply td { background: var(--waiting-reply-background); }
   tr.harness-error td { background: var(--error-background); }
   tr.idle td { color: var(--idle-text); }
   .legend { display: flex; flex-wrap: wrap; gap: var(--space-2); margin: 0 0 var(--space-3); }
   .legend .badge { color: var(--text); border: 1px solid var(--border); }
-  .legend .cycle-status-disconnected { background: var(--disconnected-background); }
-  .legend .cycle-status-waiting { background: var(--waiting-background); }
-  .legend .cycle-status-waiting-reply { background: var(--waiting-reply-background); }
+  .legend .work-status-disconnected { background: var(--disconnected-background); }
+  .legend .work-status-waiting { background: var(--waiting-background); }
+  .legend .work-status-waiting-reply { background: var(--waiting-reply-background); }
   .legend .harness-error { background: var(--error-background); }
   .harness-path { font-weight: 400; font-size: var(--font-size-small); color: var(--muted); overflow-wrap: anywhere; }
   tr.date-row td {
@@ -321,13 +321,13 @@
       <label><input type="checkbox" id="include-finished"> 끝난 사이클 포함</label>
     </div>
     <p class="legend">
-      <span class="badge cycle-status-disconnected">끊김</span><span class="badge cycle-status-waiting">권한 확인·입력 기다리는 중</span><span class="badge cycle-status-waiting-reply">응답 기다리는 중</span><span class="badge harness-error">하네스 오류</span>
+      <span class="badge work-status-disconnected">끊김</span><span class="badge work-status-waiting">권한 확인·입력 기다리는 중</span><span class="badge work-status-waiting-reply">응답 기다리는 중</span><span class="badge harness-error">하네스 오류</span>
     </p>
     <div class="table-scroll">
     <table>
       <thead>
         <tr>
-          <th>하네스</th><th>사이클</th><th>시작</th><th class="col-duration">작업 시간</th><th>작업 상태</th><th>세부</th><th>사이클 상태</th>
+          <th>하네스</th><th>사이클</th><th>시작</th><th class="col-duration">작업 시간</th><th>사이클 단계</th><th>세부</th><th>작업 상태</th>
           <th>에이전트</th><th>마지막 활동</th><th>지금 하는 일</th>
         </tr>
       </thead>
@@ -368,18 +368,18 @@
     daemon: "데몬에서 받았어요",
     local: "데몬이 꺼져 있어서 하네스 파일을 직접 읽었어요",
   };
-  const CYCLE_STATUS_UNKNOWN = "알 수 없음";
+  const WORK_STATUS_UNKNOWN = "알 수 없음";
   const UNKNOWN_DATE_TEXT = "시작 시각 없음";
   const NO_HARNESS_TEXT = "등록한 하네스가 없어요. developer-harness-monitor add <하네스 폴더>로 등록해 주세요.";
   const NONE_TEXT = "없어요";
-  // 진행 중인 사이클에서 확인이 필요한 사이클 상태와 그 줄의 강조 클래스
-  const CYCLE_STATUS_ROW_CLASSES = {
-    "끊김": "cycle-status-disconnected",
-    "권한 확인 기다리는 중": "cycle-status-waiting",
-    "입력 기다리는 중": "cycle-status-waiting",
-    "응답 기다리는 중": "cycle-status-waiting-reply",
+  // 진행 중인 사이클에서 확인이 필요한 작업 상태와 그 줄의 강조 클래스
+  const WORK_STATUS_ROW_CLASSES = {
+    "끊김": "work-status-disconnected",
+    "권한 확인 기다리는 중": "work-status-waiting",
+    "입력 기다리는 중": "work-status-waiting",
+    "응답 기다리는 중": "work-status-waiting-reply",
   };
-  const CYCLE_STATUS_BADGE_TONES = {
+  const WORK_STATUS_BADGE_TONES = {
     "끊김": "danger",
     "API 오류": "danger",
     "권한 확인 기다리는 중": "warning",
@@ -408,7 +408,7 @@
     "반자동": "info",
     "수동": "orange",
   };
-  // 작업 상태(요구사항 정의, 설계, 실행, 완료, 중지)와 배지 색. 설계와 실행은 그 일을 맡는 에이전트의 색이다.
+  // 사이클 단계(요구사항 정의, 설계, 실행, 완료, 중지)와 배지 색. 설계와 실행은 그 일을 맡는 에이전트의 색이다.
   const PHASE_DONE = "완료";
   const PHASE_STOPPED = "중지";
   const PHASE_TONES = {
@@ -418,7 +418,7 @@
     [PHASE_DONE]: "success",
     [PHASE_STOPPED]: "neutral",
   };
-  // 작업 상태 줄에 그리는 순서. 중지는 칸이 아니라 멈춘 칸의 표시다.
+  // 사이클 단계 줄에 그리는 순서. 중지는 칸이 아니라 멈춘 칸의 표시다.
   const PHASE_STEPS = ["요구사항 정의", "설계", "실행", PHASE_DONE];
   const PROGRESS_SEPARATOR = "─";
   const FEEDBACK_WARNING_MARK = "⚠";
@@ -432,9 +432,9 @@
     waitingReply: "응답 기다리는 중",
   };
   const ATTENTION_KIND_BY_ROW_CLASS = {
-    "cycle-status-disconnected": "disconnected",
-    "cycle-status-waiting": "waiting",
-    "cycle-status-waiting-reply": "waitingReply",
+    "work-status-disconnected": "disconnected",
+    "work-status-waiting": "waiting",
+    "work-status-waiting-reply": "waitingReply",
   };
   const VIEW_HARNESSES = "harnesses";
   const VIEW_CYCLES = "cycles";
@@ -452,7 +452,7 @@
   const LOAD_MORE_DISTANCE_PX = 80;
   // 표를 직접 스크롤한 뒤 이 시간 동안은 3초 갱신이 표를 다시 그리지 않는다.
   const SCROLL_QUIET_MS = 1000;
-  const CYCLE_STATUS_WORKING = "일하는 중";
+  const WORK_STATUS_WORKING = "일하는 중";
   const DURATION_WAVE_PERIOD_MS = 2400;
   const HISTORY_ACTOR_CLASSES = {
     "./cycle": "actor-command",
@@ -639,7 +639,7 @@
     return { text: `${progress.detail} ${FEEDBACK_WARNING_MARK}`, className: "detail feedback-warning" };
   }
 
-  // 작업 상태 줄: 요구사항 정의 ─ 설계 ─ 실행 ─ 완료. 지나온 칸은 done, 와 있는 칸은 current, 중지한 칸은 stopped.
+  // 사이클 단계 줄: 요구사항 정의 ─ 설계 ─ 실행 ─ 완료. 지나온 칸은 done, 와 있는 칸은 current, 중지한 칸은 stopped.
   function makeProgressSteps(progress) {
     const steps = document.createElement("span");
     steps.className = "progress-steps";
@@ -660,7 +660,7 @@
     return steps;
   }
 
-  // 사이클 화면의 작업 상태 줄. 오류이거나 와 있는 칸을 모르면 배지만 보인다.
+  // 사이클 화면의 사이클 단계 줄. 오류이거나 와 있는 칸을 모르면 배지만 보인다.
   function makePhaseFact(detail) {
     if (detail.error || !PHASE_STEPS.includes(detail.progress.reached_phase)) {
       const badge = phaseBadge(detail);
@@ -675,17 +675,17 @@
 
   // 근거 줄: "프로세스 996003 · 02:10:53". 알 수 없음이면 기록의 pid 값과 상관없이 "프로세스 ID 없음".
   // 기록이 없거나 읽지 못해 시각이 없으면 빈 글.
-  function describeCycleStatusEvidence(status) {
+  function describeWorkStatusEvidence(status) {
     if (!status.time) return "";
     const clock = formatClock(status.time);
-    if (status.state === CYCLE_STATUS_UNKNOWN) return `프로세스 ID 없음 · ${clock}`;
+    if (status.state === WORK_STATUS_UNKNOWN) return `프로세스 ID 없음 · ${clock}`;
     return `프로세스 ${status.pid} · ${clock}`;
   }
 
-  function cycleStatusRowClass(cycle) {
+  function workStatusRowClass(cycle) {
     if (cycle.error) return "cycle-error";
     if (cycle.is_finished) return "";
-    return CYCLE_STATUS_ROW_CLASSES[cycle.cycle_status.state] || "";
+    return WORK_STATUS_ROW_CLASSES[cycle.work_status.state] || "";
   }
 
   function makeBadge(text, tone) {
@@ -695,17 +695,17 @@
     return badge;
   }
 
-  // 작업 상태 배지. 사이클을 읽지 못했으면 "오류", 아니면 작업 상태(요구사항 정의, 설계, 실행, 완료, 중지)마다 정한 색.
+  // 사이클 단계 배지. 사이클을 읽지 못했으면 "오류", 아니면 사이클 단계(요구사항 정의, 설계, 실행, 완료, 중지)마다 정한 색.
   function phaseBadge(cycle) {
     if (cycle.error) return { text: CYCLE_ERROR_BADGE_TEXT, tone: "danger" };
     const phase = cycle.progress.phase;
     return { text: phase, tone: PHASE_TONES[phase] || "neutral" };
   }
 
-  // 끝난 사이클의 사이클 상태는 사이클이 끝난 뒤에도 Claude Code가 열려 있을 수 있어 값과 상관없이 회색이다.
-  function cycleStatusBadge(cycle) {
-    const tone = cycle.is_finished ? "neutral" : CYCLE_STATUS_BADGE_TONES[cycle.cycle_status.state] || "neutral";
-    return { text: cycle.cycle_status.state, tone };
+  // 끝난 사이클의 작업 상태는 사이클이 끝난 뒤에도 Claude Code가 열려 있을 수 있어 값과 상관없이 회색이다.
+  function workStatusBadge(cycle) {
+    const tone = cycle.is_finished ? "neutral" : WORK_STATUS_BADGE_TONES[cycle.work_status.state] || "neutral";
+    return { text: cycle.work_status.state, tone };
   }
 
   function historyActionBadge(actionText) {
@@ -716,25 +716,25 @@
     return { text: modeText, tone: REVIEW_MODE_TONES[modeText] || "neutral" };
   }
 
-  // 작업 상태 칸: 배지 아래 작은 글로 오류 이유.
+  // 사이클 단계 칸: 배지 아래 작은 글로 오류 이유.
   function phaseCell(cycle) {
     return { badge: phaseBadge(cycle), subtext: cycle.error || "" };
   }
 
-  // 끝난 사이클의 결과 칸: 작업 상태 배지(완료, 중지) 아래 작은 글로 세부(PR, push, 커밋, 변경 없음, 중지한 곳). 오류면 이유.
+  // 끝난 사이클의 결과 칸: 사이클 단계 배지(완료, 중지) 아래 작은 글로 세부(PR, push, 커밋, 변경 없음, 중지한 곳). 오류면 이유.
   function cycleResultCell(cycle) {
     return { badge: phaseBadge(cycle), subtext: cycle.error || cycle.progress.detail };
   }
 
-  // 사이클 상태 칸: 배지 아래 작은 글로 근거.
-  function cycleStatusCell(cycle) {
-    return { badge: cycleStatusBadge(cycle), subtext: describeCycleStatusEvidence(cycle.cycle_status), className: "cycle-status" };
+  // 작업 상태 칸: 배지 아래 작은 글로 근거.
+  function workStatusCell(cycle) {
+    return { badge: workStatusBadge(cycle), subtext: describeWorkStatusEvidence(cycle.work_status), className: "work-status" };
   }
 
-  // 사이클 상태가 일하는 중인 진행 중 사이클의 걸린 시간과 작업 시간 글자는 회색이 흐르며 본래 색으로 바뀐다.
+  // 작업 상태가 일하는 중인 진행 중 사이클의 걸린 시간과 작업 시간 글자는 회색이 흐르며 본래 색으로 바뀐다.
   function makeSecondsCell(seconds, cycle) {
     const cell = { text: formatDuration(seconds), className: DURATION_COLUMN_CLASS };
-    const isWorking = !cycle.is_finished && cycle.cycle_status.state === CYCLE_STATUS_WORKING;
+    const isWorking = !cycle.is_finished && cycle.work_status.state === WORK_STATUS_WORKING;
     if (isWorking) cell.lineClassName = "duration-working";
     return cell;
   }
@@ -873,7 +873,7 @@
       workCell(cycle),
       phaseCell(cycle),
       describeProgressDetail(cycle),
-      cycleStatusCell(cycle),
+      workStatusCell(cycle),
       describeRunningAgents(cycle),
       { text: describeLastActivity(cycle), title: describeLastActivityDetail(cycle), className: "last-activity" },
       describeCurrentAction(cycle),
@@ -902,7 +902,7 @@
   }
 
   function makeCycleTableRows(harness, cycle) {
-    const rowClass = cycleStatusRowClass(cycle);
+    const rowClass = workStatusRowClass(cycle);
     const href = cycleLinkHref(harness, cycle);
     const rows = [makeRow(cycleTableCells(harness, cycle), rowClass, href)];
     if (cycle.last_report) {
@@ -968,7 +968,7 @@
       { text: cycle.name, href: cycleLinkHref(harness, cycle) },
       phaseCell(cycle),
       describeProgressDetail(cycle),
-      { badge: cycleStatusBadge(cycle), className: "cycle-status" },
+      { badge: workStatusBadge(cycle), className: "work-status" },
       describeRunningAgents(cycle),
       { text: describeLastActivity(cycle), title: describeLastActivityDetail(cycle), className: "last-activity" },
       describeCurrentActionSummary(cycle),
@@ -991,7 +991,7 @@
 
   function makeInProgressSection(harness, cycles) {
     const rows = cycles.flatMap((cycle) => {
-      const rowClass = cycleStatusRowClass(cycle);
+      const rowClass = workStatusRowClass(cycle);
       const href = cycleLinkHref(harness, cycle);
       const cycleRows = [makeRow(inProgressCells(harness, cycle), rowClass, href)];
       if (cycle.last_report) {
@@ -999,7 +999,7 @@
       }
       return cycleRows;
     });
-    const headers = ["사이클", "작업 상태", "세부", "사이클 상태", "에이전트", "마지막 활동", "지금 하는 일", "시작", DURATION_HEADER, WORK_HEADER];
+    const headers = ["사이클", "사이클 단계", "세부", "작업 상태", "에이전트", "마지막 활동", "지금 하는 일", "시작", DURATION_HEADER, WORK_HEADER];
     return [makeElement("h3", "진행 중"), makeTable(headers, rows)];
   }
 
@@ -1145,12 +1145,12 @@
 
   // ---------- 사이클 화면 (#/cycle?harness=<경로>&cycle=<이름>) ----------
 
-  // 사이클 상태 배지와 근거: [응답 기다리는 중] 프로세스 996003 · 02:10:53
-  function makeCycleStatusFact(detail) {
+  // 작업 상태 배지와 근거: [응답 기다리는 중] 프로세스 996003 · 02:10:53
+  function makeWorkStatusFact(detail) {
     const fact = document.createElement("span");
-    const badge = cycleStatusBadge(detail);
+    const badge = workStatusBadge(detail);
     fact.appendChild(makeBadge(badge.text, badge.tone));
-    const evidence = describeCycleStatusEvidence(detail.cycle_status);
+    const evidence = describeWorkStatusEvidence(detail.work_status);
     if (evidence) fact.append(` ${evidence}`);
     return fact;
   }
@@ -1213,10 +1213,10 @@
       ["끝", formatMoment(detail.ended_at)],
       ["걸린 시간", formatDuration(detail.duration_seconds)],
       ["작업 시간", formatDuration(detail.work_seconds)],
-      ["작업 상태", makePhaseFact(detail)],
+      ["사이클 단계", makePhaseFact(detail)],
       ["세부", detail.progress.detail],
       ...(detail.progress.feedback_left ? [["피드백 상한", detail.progress.feedback_left]] : []),
-      ["사이클 상태", makeCycleStatusFact(detail)],
+      ["작업 상태", makeWorkStatusFact(detail)],
       ["마지막 활동", `${describeLastActivity(detail)} ${describeLastActivityDetail(detail)}`.trim()],
       ["--here 대화 ID", detail.conversation_id || EMPTY_CELL],
     ];
@@ -1303,7 +1303,7 @@
   }
 
   // 요약 줄의 숫자. 끝난 사이클은 세지 않아 /api/status와 ?all=1 어느 응답으로 계산해도 같다.
-  // 확인이 필요한 사이클은 줄 강조와 같은 기준(진행 중이고 오류가 없는 사이클의 CYCLE_STATUS_ROW_CLASSES 상태)이다.
+  // 확인이 필요한 사이클은 줄 강조와 같은 기준(진행 중이고 오류가 없는 사이클의 WORK_STATUS_ROW_CLASSES 상태)이다.
   function summarizeStatus(status) {
     const attentionByKind = { disconnected: 0, waiting: 0, waitingReply: 0 };
     let inProgressCount = 0;
@@ -1311,7 +1311,7 @@
       harness.cycles.forEach((cycle) => {
         if (cycle.is_finished) return;
         inProgressCount += 1;
-        const rowClass = cycle.error ? undefined : CYCLE_STATUS_ROW_CLASSES[cycle.cycle_status.state];
+        const rowClass = cycle.error ? undefined : WORK_STATUS_ROW_CLASSES[cycle.work_status.state];
         if (rowClass) attentionByKind[ATTENTION_KIND_BY_ROW_CLASS[rowClass]] += 1;
       });
     });

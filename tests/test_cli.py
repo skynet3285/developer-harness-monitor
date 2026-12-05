@@ -16,7 +16,7 @@ from developer_harness_monitor.cli import (
     format_clock,
 )
 
-PS_HEADERS = ["하네스", "사이클", "시작", "작업 시간", "작업 상태", "세부", "사이클 상태", "에이전트", "마지막 활동", "지금 하는 일"]
+PS_HEADERS = ["하네스", "사이클", "시작", "작업 시간", "사이클 단계", "세부", "작업 상태", "에이전트", "마지막 활동", "지금 하는 일"]
 STATUS_KEYS = {"generated_at", "source", "include_finished", "harnesses"}
 HARNESS_KEYS = {"path", "name", "title", "label", "error", "cycles"}
 CYCLE_KEYS = {
@@ -40,7 +40,7 @@ CYCLE_KEYS = {
     "last_report",
     "last_activity",
     "idle_seconds",
-    "cycle_status",
+    "work_status",
     "conversation_id",
     "options",
 }
@@ -84,7 +84,7 @@ class CliTestCase(support.MonitorTestCase):
             ),
         ]
         options = {
-            "position": {"작업": "실행", "단계": "구현", "피드백": "1"},
+            "position": {"작업": "실행", "작업 단계": "구현", "피드백": "1"},
             "activity": activity,
             "record_modified_at": recent - timedelta(minutes=5),
         }
@@ -246,7 +246,7 @@ class PsTest(CliTestCase):
 
     def test_harness_only_rows_have_empty_cycle_status(self):
         lines = self.ps_lines()
-        cycle_status_column = display_width(lines[0][: lines[0].index("사이클 상태 ")])
+        cycle_status_column = display_width(lines[0][: lines[0].index("작업 상태 ")])
         for title in ("개발자 곰", "fox"):
             with self.subTest(title=title):
                 cycle_status_cell = text_from_display_column(self.find_line(lines, title), cycle_status_column)
@@ -273,7 +273,7 @@ class PsCycleStatusTest(CliTestCase):
         self.add(self.harness)
 
         lines = self.ps_lines()
-        cycle_status_column = display_width(lines[0][: lines[0].index("사이클 상태 ")])
+        cycle_status_column = display_width(lines[0][: lines[0].index("작업 상태 ")])
         expected_states = {
             "s-working": "일하는 중",
             "s-reply": "응답 기다리는 중",
@@ -494,7 +494,7 @@ class ShowTest(CliTestCase):
         self.assertIn("설계 자동", self.find_line(lines, "검토 모드"))
         self.assertIn("결과 반자동", self.find_line(lines, "검토 모드"))
         self.assertIn("python3 -m unittest discover -s tests", self.find_line(lines, "검사 명령"))
-        self.assertEqual(self.find_line(lines, "작업 상태:"), "작업 상태: 요구사항 정의 ✓ ─ 설계 ✓ ─ 실행 ● ─ 완료")
+        self.assertEqual(self.find_line(lines, "사이클 단계:"), "사이클 단계: 요구사항 정의 ✓ ─ 설계 ✓ ─ 실행 ● ─ 완료")
         self.assertEqual(self.find_line(lines, "세부:"), "세부: 구현 › 초안 › 작성 중")
         # 실행 작업에는 피드백 상한이 없다.
         self.assertNotIn("피드백 상한:", output)
@@ -547,12 +547,12 @@ class ShowTest(CliTestCase):
         waiting = self.run_cli("show", "펭귄", "waiting")
         self.assert_succeeded(waiting)
         self.assertEqual(
-            self.find_line(waiting.stdout.splitlines(), "사이클 상태:"),
-            f"사이클 상태: 응답 기다리는 중 (프로세스 {claude_pid}, {clock} 기록 기준)",
+            self.find_line(waiting.stdout.splitlines(), "작업 상태:"),
+            f"작업 상태: 응답 기다리는 중 (프로세스 {claude_pid}, {clock} 기록 기준)",
         )
         fresh = self.run_cli("show", "펭귄", "fresh")
         self.assert_succeeded(fresh)
-        self.assertEqual(self.find_line(fresh.stdout.splitlines(), "사이클 상태:"), "사이클 상태: 기록 없음")
+        self.assertEqual(self.find_line(fresh.stdout.splitlines(), "작업 상태:"), "작업 상태: 기록 없음")
 
     def test_unknown_cycle_status_shows_no_process_id_whatever_pid_is_recorded(self):
         recorded_time = self.now - timedelta(minutes=1)
@@ -568,12 +568,12 @@ class ShowTest(CliTestCase):
                 completed = self.run_cli("show", "펭귄", cycle_name)
                 self.assert_succeeded(completed)
                 self.assertEqual(
-                    self.find_line(completed.stdout.splitlines(), "사이클 상태:"),
-                    f"사이클 상태: 알 수 없음 ({clock} 기록 기준, 프로세스 ID 없음)",
+                    self.find_line(completed.stdout.splitlines(), "작업 상태:"),
+                    f"작업 상태: 알 수 없음 ({clock} 기록 기준, 프로세스 ID 없음)",
                 )
                 detail = json.loads(self.run_cli("show", "펭귄", cycle_name, "--json").stdout)
-                self.assertEqual(detail["cycle_status"]["state"], "알 수 없음")
-                self.assertEqual(detail["cycle_status"]["pid"], recorded_pid)
+                self.assertEqual(detail["work_status"]["state"], "알 수 없음")
+                self.assertEqual(detail["work_status"]["pid"], recorded_pid)
 
     def test_show_unknown_cycle(self):
         completed = self.run_cli("show", "펭귄", "nothing")
@@ -793,7 +793,7 @@ class HistoryTest(TimelineCliTestCase):
         penguin_a = self.split_blocks(self.run_ok("history"))[0]
         self.assertEqual(
             split_cells(penguin_a[1]),
-            ["시작", "끝", "걸린 시간", "작업 시간", "사이클", "작업 상태", "세부", "사이클 상태", "지금 하는 일"],
+            ["시작", "끝", "걸린 시간", "작업 시간", "사이클", "사이클 단계", "세부", "작업 상태", "지금 하는 일"],
         )
         date_lines = [line for line in penguin_a if re.fullmatch(r"\d{4}-\d{2}-\d{2}", line)]
         self.assertEqual(date_lines, ["2026-12-03", "2026-12-02", "2026-12-01", "2026-11-20", "2025-12-31"])

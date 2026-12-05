@@ -4,7 +4,7 @@ from developer_harness_monitor.progress import describe_progress, describe_steps
 
 
 def make_position(task="설계", stage="-", round_number="1", version="v1", feedback="0", state="작성 중"):
-    return {"작업": task, "단계": stage, "회차": round_number, "버전": version, "피드백": feedback, "진행": state}
+    return {"작업": task, "작업 단계": stage, "회차": round_number, "버전": version, "피드백": feedback, "진행": state}
 
 
 def make_history(*rows):

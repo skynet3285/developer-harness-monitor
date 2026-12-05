@@ -133,12 +133,12 @@ def position_value(position: dict, key: str) -> str:
     return position.get(key) or UNKNOWN_VALUE
 
 
-def build_cycle_status(entries: List[dict], is_claude_running: Callable[[int], bool]) -> dict:
-    """사이클 값의 `cycle_status`: 사이클 상태와, 판단에 쓴 기록의 `pid`, `time`, `event`, `detail`, `session_id`.
+def build_work_status(entries: List[dict], is_claude_running: Callable[[int], bool]) -> dict:
+    """사이클 값의 `work_status`: 작업 상태와, 판단에 쓴 기록의 `pid`, `time`, `event`, `detail`, `session_id`.
 
     기록이 없으면 `state` 말고는 모두 None이다. `pid`는 기록에 적힌 값이다(알 수 없음이면 None이거나 잘못된 값).
     """
-    state, judged_entry = harness_files.find_cycle_status(entries, is_claude_running)
+    state, judged_entry = harness_files.find_work_status(entries, is_claude_running)
     judged_fields = judged_entry or {}
     return {
         "state": state,
@@ -270,7 +270,7 @@ def make_unreadable_cycle(cycle_path, error: str) -> dict:
         "last_report": None,
         "last_activity": None,
         "idle_seconds": None,
-        "cycle_status": {
+        "work_status": {
             "state": UNKNOWN_VALUE,
             "pid": None,
             "time": None,
@@ -321,7 +321,7 @@ def read_cycle(cycle_path, now: datetime.datetime, is_claude_running: Callable[[
         "last_report": make_last_report(entries),
         "last_activity": last_activity,
         "idle_seconds": idle_seconds,
-        "cycle_status": build_cycle_status(entries, is_claude_running),
+        "work_status": build_work_status(entries, is_claude_running),
         "conversation_id": harness_files.read_conversation_id(cycle_path),
         "options": record["options"],
     }
@@ -335,7 +335,7 @@ def build_cycle(
 ) -> dict:
     """사이클 하나의 값. 필드는 README.md의 "웹 대시보드와 API"에 있다.
 
-    사이클 상태는 작업 상태(완료, 중지)와 상관없이 판단한다. `is_claude_running`은 테스트에서 바꿔 끼우는 자리다.
+    작업 상태는 사이클 단계(완료, 중지)와 상관없이 판단한다. `is_claude_running`은 테스트에서 바꿔 끼우는 자리다.
     사이클 파일을 읽지 못하면 예외 대신 `error`에 이유를 담은 값을 돌려준다.
     """
     try:

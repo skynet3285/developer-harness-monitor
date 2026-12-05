@@ -48,7 +48,7 @@ def drop_time_dependent_values(harnesses: list) -> list:
 
 
 class DaemonTestCase(support.MonitorTestCase):
-    """고정 데이터의 기록에는 pid가 없어 사이클 상태가 시각과 프로세스에 상관없이 알 수 없음이다."""
+    """고정 데이터의 기록에는 pid가 없어 작업 상태가 시각과 프로세스에 상관없이 알 수 없음이다."""
 
     def setUp(self):
         super().setUp()
@@ -223,11 +223,11 @@ class ApiTest(DaemonTestCase):
             "session_id": "f18f1e57",
         }
         _, status = self.http_get_json(self.port, "/api/status")
-        cycle_statuses_by_cycle = {cycle["name"]: cycle["cycle_status"] for cycle in status["harnesses"][0]["cycles"]}
+        cycle_statuses_by_cycle = {cycle["name"]: cycle["work_status"] for cycle in status["harnesses"][0]["cycles"]}
         self.assertEqual(cycle_statuses_by_cycle["waiting-reply"], expected_cycle_status)
         self.assertEqual(cycle_statuses_by_cycle["coupon"]["state"], "알 수 없음")
         _, detail = self.http_get_json(self.port, "/api/cycle?harness=" + quote("펭귄") + "&cycle=waiting-reply")
-        self.assertEqual(detail["cycle_status"], expected_cycle_status)
+        self.assertEqual(detail["work_status"], expected_cycle_status)
 
     def test_harness_added_after_start_appears(self):
         later = support.make_harness(self.harnesses_root, name="곰", folder_name="later")

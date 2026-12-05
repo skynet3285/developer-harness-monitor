@@ -81,7 +81,7 @@ class ReadRecordTest(HarnessFilesTestCase):
         cycle = support.make_cycle(
             harness,
             "coupon",
-            position={"작업": "실행", "단계": "구현", "피드백": "3", "진행": "검토 중"},
+            position={"작업": "실행", "작업 단계": "구현", "피드백": "3", "진행": "검토 중"},
             history=[
                 ("12-03 01:42", "-", "-", "시작", "./cycle", "./cycle start"),
                 ("12-03 01:47", "설계", "v1", "작성", "설계 에이전트", "design/r1-v1.md"),
@@ -92,7 +92,7 @@ class ReadRecordTest(HarnessFilesTestCase):
         self.assertEqual(record["options"]["검사 명령"], "python3 -m unittest discover -s tests")
         self.assertEqual(
             record["position"],
-            {"작업": "실행", "단계": "구현", "회차": "1", "버전": "v1", "피드백": "3", "진행": "검토 중"},
+            {"작업": "실행", "작업 단계": "구현", "회차": "1", "버전": "v1", "피드백": "3", "진행": "검토 중"},
         )
         self.assertEqual(harness_files.parse_feedback_count(record["position"]["피드백"]), 3)
         self.assertEqual(len(record["history"]), 2)
@@ -133,14 +133,16 @@ class ReadRecordTest(HarnessFilesTestCase):
         (cycle / "record.md").write_text("# only-options\n\n## 옵션\n- 브랜치: main\n", encoding="utf-8")
         self.assertEqual(harness_files.read_record(cycle)["options"], {"브랜치": "main"})
 
-    def test_position_progress_is_read_under_either_key(self):
-        """현재 위치의 진행은 "진행" 키로 적는다. "상태" 키로 적은 이전 형식도 진행으로 읽는다."""
-        for key in ("진행", "상태"):
-            with self.subTest(key=key):
-                record = f"## 현재 위치\n- 작업: 설계 / 단계: - / 회차: 1 / 버전: v2 / 피드백: 1 / {key}: 응답 대기\n"
+    def test_position_is_read_under_old_keys(self):
+        """현재 위치는 "작업 단계", "진행" 키로 적는다. "단계", "상태" 키로 적은 이전 형식도 같은 칸으로 읽는다."""
+        for stage_key, state_key in (("작업 단계", "진행"), ("단계", "상태")):
+            with self.subTest(stage_key=stage_key, state_key=state_key):
+                record = f"## 현재 위치\n- 작업: 실행 / {stage_key}: 구현 / 회차: 1 / 버전: v2 / 피드백: 1 / {state_key}: 응답 대기\n"
                 position = harness_files.read_position(record)
                 self.assertEqual(position[harness_files.POSITION_STATE], "응답 대기")
+                self.assertEqual(position[harness_files.POSITION_STAGE], "구현")
                 self.assertNotIn("상태", position)
+                self.assertNotIn("단계", position)
 
     def test_split_feedback_is_added_up(self):
         """피드백을 두 쪽으로 나눠 적은 형식은 합친 수다."""
@@ -312,7 +314,7 @@ class RecentActionsTest(unittest.TestCase):
     def test_last_tool_calls_of_same_agent(self):
         entries = [
             support.activity_entry(NOW, "tool", agent_id="a1", agent="design-agent", tool="Read", target="1"),
-            support.activity_entry(NOW, "tool", tool="Bash", target="cycle_status"),
+            support.activity_entry(NOW, "tool", tool="Bash", target="work_status"),
             support.activity_entry(NOW, "tool", agent_id="a1", agent="design-agent", tool="Read", target="2"),
             support.activity_entry(NOW, "agent_start", agent_id="a1", agent="design-agent"),
             support.activity_entry(NOW, "tool", agent_id="a1", agent="design-agent", tool="Write", target="3"),
@@ -320,7 +322,7 @@ class RecentActionsTest(unittest.TestCase):
         recent = harness_files.find_recent_actions(entries, agent_id="a1", count=2)
         self.assertEqual([entry["target"] for entry in recent], ["2", "3"])
         developer_actions = harness_files.find_recent_actions(entries, agent_id=None, count=5)
-        self.assertEqual([entry["target"] for entry in developer_actions], ["cycle_status"])
+        self.assertEqual([entry["target"] for entry in developer_actions], ["work_status"])
 
     def test_recent_tool_events_include_blocked(self):
         entries = [
@@ -394,8 +396,8 @@ class ConversationIdAndRequirementTest(HarnessFilesTestCase):
         self.assertIsNone(harness_files.read_requirement_line(cycle))
 
 
-class CycleStatusTest(support.MonitorTestCase):
-    """하네스 `cycle`의 `cycle_status()`와 같은 판단."""
+class WorkStatusTest(support.MonitorTestCase):
+    """하네스 `cycle`의 `work_status()`와 같은 판단."""
 
     def setUp(self):
         super().setUp()
@@ -409,7 +411,7 @@ class CycleStatusTest(support.MonitorTestCase):
         return support.activity_entry(NOW, event, pid=pid, **fields)
 
     def find_state(self, entries):
-        return harness_files.find_cycle_status(entries, self.is_claude_running)
+        return harness_files.find_work_status(entries, self.is_claude_running)
 
     def assert_state(self, entries, expected_state):
         state, last_entry = self.find_state(entries)
@@ -458,7 +460,7 @@ class CycleStatusTest(support.MonitorTestCase):
     @unittest.skipUnless(Path("/proc/self/comm").exists(), "/proc이 없으면 프로세스 이름을 보지 않는다")
     def test_disconnected_when_living_process_is_not_claude(self):
         entries = [self.entry("turn_start", self.living_pid)]
-        state, _ = harness_files.find_cycle_status(entries, processes.is_claude_running)
+        state, _ = harness_files.find_work_status(entries, processes.is_claude_running)
         self.assertEqual(state, "끊김")
 
     def test_unknown_without_valid_pid(self):

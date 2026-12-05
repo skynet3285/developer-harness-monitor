@@ -1,4 +1,4 @@
-"""사이클의 작업 상태와 세부를 record.md의 현재 위치와 이력으로 정한다.
+"""사이클의 사이클 단계와 세부를 record.md의 현재 위치와 이력으로 정한다.
 
 규칙은 하네스 `docs/용어와 단위 정의.md`의 "사이클 표시"를 따르고, 하네스 `cycle`의 `describe_progress()`와 같은
 결과를 낸다. 세부는 `[회차 ›] [작업 단계 ›] [버전 ›] 지금 하는 일` 문법으로 쓴다.
@@ -14,7 +14,7 @@ PHASE_DESIGN = "설계"
 PHASE_EXECUTION = "실행"
 PHASE_DONE = "완료"
 PHASE_STOPPED = "중지"
-# 작업 상태 줄에 그리는 순서. 중지는 작업 상태 줄의 칸이 아니라 멈춘 칸의 표시다.
+# 사이클 단계 줄에 그리는 순서. 중지는 사이클 단계 줄의 칸이 아니라 멈춘 칸의 표시다.
 PHASE_STEPS = (PHASE_REQUIREMENT, PHASE_DESIGN, PHASE_EXECUTION, PHASE_DONE)
 
 UNKNOWN_VALUE = "-"
@@ -22,7 +22,7 @@ SEGMENT_SEPARATOR = " › "
 # 설계 작업의 한 회차에 줄 수 있는 피드백. 누가 준 피드백이든 함께 센다. 실행 작업에는 상한이 없다.
 FEEDBACK_LIMIT_PER_ROUND = 5
 
-# record.md "현재 위치"의 작업, 단계, 진행 값
+# record.md "현재 위치"의 작업, 작업 단계, 진행 값
 TASK_DESIGN = "설계"
 TASK_EXECUTION = "실행"
 STAGE_PLANNING = "계획"
@@ -91,7 +91,7 @@ def is_wrapping_up(task: str, last_row: Optional[Dict[str, str]]) -> bool:
 
 
 def find_reached_phase(position: Dict[str, str], last_row: Optional[Dict[str, str]]) -> str:
-    """작업 상태 줄에서 사이클이 와 있는 칸. 완료와 중지는 따지지 않고 현재 위치만으로 정한다.
+    """사이클 단계 줄에서 사이클이 와 있는 칸. 완료와 중지는 따지지 않고 현재 위치만으로 정한다.
 
     작업을 시작하기 전이면 요구사항 정의다. 준비하다가 중지한 사이클도 여기서 멈춘 것으로 본다.
     """
@@ -192,7 +192,7 @@ def make_unknown_progress() -> dict:
 
 
 def describe_progress(position: Dict[str, str], history: List[Dict[str, str]]) -> dict:
-    """사이클 하나의 작업 상태와 세부. 필드는 README.md의 "웹 대시보드와 API"에 있다.
+    """사이클 하나의 사이클 단계와 세부. 필드는 README.md의 "웹 대시보드와 API"에 있다.
 
     `position`은 record.md "현재 위치"의 `{키: 값}`, `history`는 `harness_files.read_history()`의 줄이다.
     """
@@ -237,7 +237,7 @@ def describe_progress(position: Dict[str, str], history: List[Dict[str, str]]) -
 
 
 def describe_steps(progress: dict) -> str:
-    """작업 상태 줄. `요구사항 정의 ✓ ─ 설계 ✓ ─ 실행 ● ─ 완료`. 중지한 칸에는 `✕`를 붙인다. 모르면 `-`."""
+    """사이클 단계 줄. `요구사항 정의 ✓ ─ 설계 ✓ ─ 실행 ● ─ 완료`. 중지한 칸에는 `✕`를 붙인다. 모르면 `-`."""
     reached_phase = progress["reached_phase"]
     if reached_phase not in PHASE_STEPS:
         return UNKNOWN_VALUE
