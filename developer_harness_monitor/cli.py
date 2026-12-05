@@ -16,7 +16,7 @@ import unicodedata
 from pathlib import Path
 from typing import List, Optional, Tuple
 
-from developer_harness_monitor import config, daemon, harness_files, progress, snapshot, web
+from developer_harness_monitor import config, daemon, harness_files, installer, progress, snapshot, web
 from developer_harness_monitor.data_source import (
     describe_source,
     find_running_daemon_port,
@@ -641,10 +641,23 @@ def run_web_command(args, config_dir: Path) -> int:
 
 # ---------- 인자 ----------
 
+class PrintRunningCommitAction(argparse.Action):
+    """`--version`. 인자를 해석할 때만 git을 부르고, 실행 중인 모니터의 커밋을 출력한 뒤 끝낸다."""
+
+    def __init__(self, option_strings, dest=argparse.SUPPRESS, default=argparse.SUPPRESS, help=None):
+        super().__init__(option_strings, dest=dest, default=default, nargs=0, help=help)
+
+    def __call__(self, parser, namespace, values, option_string=None):
+        state = installer.read_running_commit(installer.find_source_root())
+        print(installer.describe_running_commit(state))
+        parser.exit()
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="developer-harness-monitor", description="여러 개발자 하네스의 작업 사이클을 보여 준다."
     )
+    parser.add_argument("--version", action=PrintRunningCommitAction, help="실행 중인 모니터의 커밋을 보여 주고 끝낸다")
     parser.add_argument(
         "--config-dir", help="설정 폴더. 없으면 환경 변수 DEVELOPER_HARNESS_MONITOR_HOME, 그것도 없으면 ~/.developer-harness-monitor"
     )

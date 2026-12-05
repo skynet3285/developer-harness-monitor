@@ -159,6 +159,47 @@ def describe_commit(mark: dict) -> str:
     return mark["commit"] or "알 수 없음 (git 저장소가 아니거나 git이 없음)"
 
 
+def keep_commit_text(value: object) -> Optional[str]:
+    """비어 있지 않은 문자열이면 그 값, 아니면 None."""
+    if isinstance(value, str) and value:
+        return value
+    return None
+
+
+def keep_bool(value: object) -> Optional[bool]:
+    """bool이면 그 값, 아니면 None. `"true"`나 `1`도 None이다."""
+    if isinstance(value, bool):
+        return value
+    return None
+
+
+def read_running_commit(root: Path) -> dict:
+    """`{"commit": str 또는 None, "dirty": bool 또는 None}`. 두 키는 언제나 있다.
+
+    `root/INSTALLED.json`이 있으면 그 값을, 없으면 `read_git_state(root)`를 쓴다.
+    `INSTALLED.json`을 읽지 못하거나 객체가 아니면 둘 다 None이다. 예외를 내지 않는다.
+    """
+    mark_file = root / INSTALLED_MARK_FILE
+    if mark_file.exists():
+        try:
+            state = json.loads(mark_file.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            state = {}
+    else:
+        state = read_git_state(root)
+    if not isinstance(state, dict):
+        state = {}
+    return {"commit": keep_commit_text(state.get("commit")), "dirty": keep_bool(state.get("dirty"))}
+
+
+def describe_running_commit(state: dict) -> str:
+    """`read_running_commit`이 돌려준 값을 화면에 보일 한 줄로 만든다."""
+    line = describe_commit(state)
+    if state["dirty"] is True:
+        line += " (커밋하지 않은 변경 있음)"
+    return line
+
+
 def print_result(location: Path, mark: dict) -> None:
     executable = location / service.APP_NAME
     print(f"설치했습니다: {location}")

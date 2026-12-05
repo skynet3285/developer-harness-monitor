@@ -31,6 +31,7 @@
 - `INSTALLED.json`에 `source`(원래 저장소 경로), `commit`(git HEAD), `dirty`(커밋하지 않은 변경이 있는지), `installed_at`을 씁니다. git이 없거나 저장소가 git 저장소의 최상위가 아니면 `commit`과 `dirty`는 `null`입니다.
 - 설치가 끝나면 설치 위치, 커밋, 다시 띄우는 순서를 출력합니다. 커밋하지 않은 변경이 있는 작업 트리를 설치하면 경고를 함께 출력합니다(종료 코드 0).
 - 설치한 실행 파일은 자기 폴더의 패키지만 씁니다. 원래 저장소가 바뀌거나 사라져도 설치한 프로그램은 그대로 돕니다.
+- 설치한 실행 파일의 `--version`은 `INSTALLED.json`의 `commit`을 보여 줍니다. 설치한 뒤 원래 저장소에 커밋이 늘어도 설치한 때의 커밋이 나옵니다.
 - 어디서나 부르려면 `PATH`에 있는 폴더에 심볼릭 링크를 둡니다.
 
   ```bash
@@ -137,6 +138,7 @@ developer-harness-monitor web run [--port N]     # 포그라운드에서 돌린�
 
 ```
 developer-harness-monitor [--config-dir 폴더] <명령>
+developer-harness-monitor --version            실행 중인 모니터의 커밋을 보여 주고 끝냄
 
   add <하네스 폴더>                          하네스 등록
   remove <하네스>                            등록 빼기
@@ -152,6 +154,8 @@ developer-harness-monitor [--config-dir 폴더] <명령>
 ```
 
 `ps`, `history`, `show`, `watch`, `list`는 이 설정 폴더의 데몬이 응답하면 API로 받고, 데몬이 꺼져 있거나 API 호출이 실패하면 하네스 파일을 직접 읽습니다. 표 아래 한 줄에 어느 쪽에서 받았는지 나옵니다.
+
+`--version`은 커밋 해시(40자) 한 줄을 출력하고 0으로 끝납니다. 커밋하지 않은 변경이 있으면 해시 뒤에 ` (커밋하지 않은 변경 있음)`이 붙습니다. 설치한 폴더에서는 `INSTALLED.json`의 `commit`과 `dirty`를, 저장소에서 직접 실행하면 그 저장소의 git HEAD와 작업 트리 상태를 읽습니다. 저장소가 git 저장소의 최상위가 아니거나 git이 없거나 `INSTALLED.json`의 값을 쓸 수 없으면 `알 수 없음 (git 저장소가 아니거나 git이 없음)`을 출력하고 0으로 끝납니다.
 
 종료 코드는 성공 0, 사용자 입력 오류(없는 하네스, 등록할 수 없는 폴더, 모호한 지정) 1, `daemon status`와 `web status`에서 서비스가 꺼져 있음 3입니다. 오류 메시지는 stderr에 씁니다.
 

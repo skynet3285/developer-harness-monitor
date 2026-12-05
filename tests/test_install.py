@@ -54,6 +54,9 @@ class InstallTestCase(unittest.TestCase):
             timeout=COMMAND_TIMEOUT_SECONDS,
         )
 
+    def run_version(self, folder) -> subprocess.CompletedProcess:
+        return self.run_command(sys.executable, Path(folder) / "developer-harness-monitor", "--version")
+
     def install_to(self, location) -> subprocess.CompletedProcess:
         return self.run_command(sys.executable, self.source / "install", location)
 
@@ -140,6 +143,108 @@ class InstallGitStateTest(InstallTestCase):
         self.assertEqual(self.read_mark(location)["dirty"], True)
         self.assertIn("경고", completed.stdout)
         self.assertEqual((location / "README.md").read_text(encoding="utf-8"), "커밋하지 않은 내용")
+
+
+DIRTY_SUFFIX = " (커밋하지 않은 변경 있음)"
+UNKNOWN_PREFIX = "알 수 없음 ("
+
+
+class RunningCommitTest(InstallTestCase):
+    def write_mark(self, location, content: str) -> None:
+        (Path(location) / installer.INSTALLED_MARK_FILE).write_text(content, encoding="utf-8")
+
+    def assert_unknown_line(self, completed: subprocess.CompletedProcess) -> None:
+        self.assertEqual(completed.returncode, 0, completed.stderr)
+        self.assertTrue(completed.stdout.startswith(UNKNOWN_PREFIX), completed.stdout)
+        self.assertEqual(len(completed.stdout.splitlines()), 1)
+        self.assertNotIn("Traceback", completed.stderr)
+
+    def install_with_mark(self, mark_content: str) -> Path:
+        location = self.root / "installed"
+        self.assert_installed(self.install_to(location))
+        self.write_mark(location, mark_content)
+        return location
+
+    def test_source_that_is_not_a_git_repository(self):
+        self.assert_unknown_line(self.run_version(self.source))
+
+    def test_unreadable_marks_give_unknown_commit(self):
+        marks = {
+            "broken json": "{not json",
+            "not an object": "[1, 2]",
+            "commit is null": '{"commit": null, "dirty": false}',
+            "commit key missing": '{"dirty": false}',
+            "commit is a number": '{"commit": 123, "dirty": false}',
+            "commit is a list": '{"commit": ["abc"], "dirty": false}',
+        }
+        location = self.root / "installed"
+        self.assert_installed(self.install_to(location))
+        for case, content in marks.items():
+            with self.subTest(case):
+                self.write_mark(location, content)
+                self.assert_unknown_line(self.run_version(location))
+                state = installer.read_running_commit(location)
+                self.assertIsNone(state["commit"])
+
+    def test_dirty_that_is_not_a_bool_adds_no_change_notice(self):
+        for dirty in ('"true"', "1"):
+            with self.subTest(dirty):
+                location = self.install_with_mark(f'{{"commit": "abc123", "dirty": {dirty}}}')
+                completed = self.run_version(location)
+                self.assertEqual(completed.returncode, 0, completed.stderr)
+                self.assertEqual(completed.stdout, "abc123\n")
+                self.assertIsNone(installer.read_running_commit(location)["dirty"])
+                shutil.rmtree(location)
+
+    def test_read_running_commit_from_mark(self):
+        location = self.install_with_mark('{"commit": "abc123", "dirty": true}')
+        self.assertEqual(installer.read_running_commit(location), {"commit": "abc123", "dirty": True})
+        self.assertEqual(installer.describe_running_commit({"commit": "abc123", "dirty": True}), "abc123" + DIRTY_SUFFIX)
+        self.assertEqual(installer.describe_running_commit({"commit": "abc123", "dirty": False}), "abc123")
+
+
+@unittest.skipUnless(shutil.which("git"), "git이 없다")
+class RunningCommitGitTest(InstallTestCase):
+    def run_git(self, *args: str) -> str:
+        completed = self.run_command("git", "-C", self.source, *GIT_IDENTITY, *args)
+        self.assertEqual(completed.returncode, 0, completed.stderr)
+        return completed.stdout.strip()
+
+    def setUp(self):
+        super().setUp()
+        self.environment["PATH"] += os.pathsep + str(Path(shutil.which("git")).parent)
+        self.run_git("init", "-q")
+        self.run_git("add", ".")
+        self.run_git("commit", "-q", "-m", "원본")
+        self.commit = self.run_git("rev-parse", "HEAD")
+
+    def test_source_run_prints_head_commit(self):
+        completed = self.run_version(self.source)
+        self.assertEqual(completed.returncode, 0, completed.stderr)
+        self.assertEqual(completed.stdout, self.commit + "\n")
+
+    def test_installed_copy_keeps_commit_from_install_time(self):
+        location = self.root / "installed"
+        self.assert_installed(self.install_to(location))
+        (self.source / "new.txt").write_text("새 파일", encoding="utf-8")
+        self.run_git("add", ".")
+        self.run_git("commit", "-q", "-m", "두 번째")
+        self.assertNotEqual(self.run_git("rev-parse", "HEAD"), self.commit)
+        completed = self.run_version(location)
+        self.assertEqual(completed.returncode, 0, completed.stderr)
+        self.assertEqual(completed.stdout, self.commit + "\n")
+
+    def test_source_run_with_uncommitted_changes(self):
+        (self.source / "README.md").write_text("커밋하지 않은 내용", encoding="utf-8")
+        completed = self.run_version(self.source)
+        self.assertEqual(completed.stdout, self.commit + DIRTY_SUFFIX + "\n")
+
+    def test_installed_copy_of_dirty_tree(self):
+        (self.source / "README.md").write_text("커밋하지 않은 내용", encoding="utf-8")
+        location = self.root / "installed"
+        self.assert_installed(self.install_to(location))
+        completed = self.run_version(location)
+        self.assertEqual(completed.stdout, self.commit + DIRTY_SUFFIX + "\n")
 
 
 class InstallRefusalTest(InstallTestCase):
