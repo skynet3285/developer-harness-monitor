@@ -217,7 +217,7 @@ def describe_session(session: dict, now: datetime.datetime) -> str:
 
 
 def describe_progress_detail(cycle: dict) -> str:
-    """세부 칸. 피드백이 한도에 가까우면 끝에 `⚠`를 붙인다."""
+    """세부 칸. 피드백이 피드백 상한에 가까우면 끝에 `⚠`를 붙인다."""
     cycle_progress = cycle["progress"]
     if cycle_progress["is_near_feedback_limit"]:
         return f"{cycle_progress['detail']} {FEEDBACK_WARNING_MARK}"
@@ -525,7 +525,7 @@ def print_cycle_detail(detail: dict, daemon_port: Optional[int]) -> None:
     print(f"진행: {progress.describe_steps(detail['progress'])}")
     print(f"세부: {describe_progress_detail(detail)}")
     if detail["progress"]["feedback_left"]:
-        print(f"수정 한도: {detail['progress']['feedback_left']}")
+        print(f"피드백 상한: {detail['progress']['feedback_left']}")
     print(f"세션: {describe_session(detail['session'], now)}")
     print(f"마지막 활동: {describe_last_activity(detail, now)}")
     print(f"--here 세션 ID: {detail['session_id'] or EMPTY_CELL}")

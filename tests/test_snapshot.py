@@ -122,7 +122,7 @@ class CycleValueTest(SnapshotTestCase):
                 "phase": "실행",
                 "detail": "구현 › 초안 › 작성 중",
                 "reached_phase": "실행",
-                "feedback_left": "개발자 4번 남음",
+                "feedback_left": None,
                 "is_near_feedback_limit": False,
             },
         )

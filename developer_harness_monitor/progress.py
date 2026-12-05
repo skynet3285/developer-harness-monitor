@@ -19,6 +19,7 @@ PHASE_STEPS = (PHASE_REQUIREMENT, PHASE_DESIGN, PHASE_EXECUTION, PHASE_DONE)
 
 UNKNOWN_VALUE = "-"
 SEGMENT_SEPARATOR = " › "
+# 설계 작업의 한 회차에 줄 수 있는 피드백. 개발자와 사람을 따로 센다. 실행 작업에는 상한이 없다.
 FEEDBACK_LIMIT_PER_ROUND = 5
 
 # record.md "현재 위치"의 작업, 단계, 상태 값
@@ -174,7 +175,7 @@ def describe_feedback_left(feedback: Optional[Dict[str, int]]) -> Optional[str]:
 
 
 def is_near_feedback_limit(feedback: Optional[Dict[str, int]]) -> bool:
-    """어느 쪽이든 피드백이 한도까지 1번 이하로 남았다."""
+    """어느 쪽이든 피드백이 피드백 상한까지 1번 이하로 남았다."""
     if feedback is None:
         return False
     return any(feedback[key] >= FEEDBACK_LIMIT_PER_ROUND - 1 for key in ("developer", "human"))
@@ -218,11 +219,14 @@ def describe_progress(position: Dict[str, str], history: List[Dict[str, str]]) -
             "feedback_left": None,
             "is_near_feedback_limit": False,
         }
-    # 피드백 한도는 산출물을 피드백으로 고쳐 가는 동안만 보여 준다. 마무리 중이거나 되돌림 결정을 기다리면 끝난 이야기다.
-    is_iterating = not is_backtrack_pending(last_row) and not is_wrapping_up(
-        position.get(harness_files.POSITION_TASK, UNKNOWN_VALUE), last_row
+    # 피드백 상한은 설계 작업에만 있고, 설계안을 피드백으로 고쳐 가는 동안만 보여 준다.
+    # 되돌림 결정을 기다리면 끝난 이야기다.
+    is_feedback_limited = (
+        position.get(harness_files.POSITION_TASK) == TASK_DESIGN and not is_backtrack_pending(last_row)
     )
-    feedback = harness_files.parse_feedback_counts(position.get(harness_files.POSITION_FEEDBACK)) if is_iterating else None
+    feedback = (
+        harness_files.parse_feedback_counts(position.get(harness_files.POSITION_FEEDBACK)) if is_feedback_limited else None
+    )
     return {
         "phase": reached_phase,
         "detail": SEGMENT_SEPARATOR.join(segments + [describe_now(position, last_row)]),

@@ -497,7 +497,8 @@ class ShowTest(CliTestCase):
         self.assertEqual(self.find_line(lines, "상태:"), "상태: 실행")
         self.assertEqual(self.find_line(lines, "진행:"), "진행: 요구사항 정의 ✓ ─ 설계 ✓ ─ 실행 ● ─ 완료")
         self.assertEqual(self.find_line(lines, "세부:"), "세부: 구현 › 초안 › 작성 중")
-        self.assertEqual(self.find_line(lines, "수정 한도:"), "수정 한도: 개발자 4번 남음")
+        # 실행 작업에는 피드백 상한이 없다.
+        self.assertNotIn("피드백 상한:", output)
         self.assertIn("초안", self.find_line(lines, "12-03 01:47"))
         self.assertEqual(self.find_line(lines, "--here 세션 ID:"), "--here 세션 ID: session-42")
         self.assertIn("execution-agent (x1)", output)

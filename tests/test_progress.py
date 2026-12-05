@@ -121,6 +121,12 @@ class FeedbackTest(unittest.TestCase):
             self.assertIsNone(progress["feedback_left"])
             self.assertFalse(progress["is_near_feedback_limit"])
 
+    def test_execution_has_no_limit(self):
+        position = make_position(task="실행", stage="구현", version="v8", feedback="개발자 7, 사람 0")
+        progress = describe_progress(position, [])
+        self.assertIsNone(progress["feedback_left"])
+        self.assertFalse(progress["is_near_feedback_limit"])
+
     def test_finished_cycle_has_no_warning(self):
         progress = describe_progress(make_position(feedback="개발자 5, 사람 0", state="완료"), [])
         self.assertIsNone(progress["feedback_left"])
